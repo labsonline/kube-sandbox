@@ -9,7 +9,6 @@ spec:
     - name: aistor-1-2-0
     - name: coder-2-40-0
     - name: data-1-0-1
-    - name: edns-1-24-0
     - name: gitea-12-7-0
     - name: keycloak-26-8-2
     - name: monitoring-7-0-1
