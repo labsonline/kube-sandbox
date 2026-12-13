@@ -27,6 +27,10 @@ spec:
           cert-manager:
             config:
               enableGatewayAPI: true
+              # The default gateway certificate is requested from a ListenerSet.
+              enableGatewayAPIListenerSet: true
+              featureGates:
+                ListenerSets: true
           telemetry:
             mode: disabled
         k0rdent-ui:
