@@ -4,7 +4,10 @@
 # Adopt an existing cluster, for example the kind cluster of config/adopted.yaml.
 # Create the kubeconfig Secret first (never commit it):
 #
-#   kind get kubeconfig --name adopted > kubeconfig
+#   # Uncomment the service-node-port-range patch in config/adopted.yaml first.
+#   kind create cluster --config config/adopted.yaml
+#   # --internal: reachable from a management cluster running in kind on the same Docker network.
+#   kind get kubeconfig --name adopted --internal > kubeconfig
 #   kubectl create secret generic adopted-cluster-identity -n clusters --from-file=value=kubeconfig
 #   kubectl label secret adopted-cluster-identity -n clusters k0rdent.mirantis.com/component=kcm
 #
@@ -36,3 +39,20 @@ spec:
     clusterLabels:
       app.kubernetes.io/ca-issuer: enabled
       app.kubernetes.io/gateway: enabled
+  serviceSpec:
+    services:
+      # config/adopted.yaml disables the default CNI and kube-proxy.
+      - name: cilium
+        namespace: kube-system
+        template: cni-1-1-0
+        values: |
+          cilium:
+            enabled: true
+            kubeProxyReplacement: true
+            k8sServiceHost: adopted-control-plane
+            k8sServicePort: 6443
+            operator:
+              replicas: 1
+      - name: openebs
+        namespace: kube-system
+        template: csi-1-1-0
