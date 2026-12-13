@@ -4,13 +4,5 @@
 # Except these files
 !.gitignore
 
-!aws/*
-!cloudinit/*
-!manifests/*
-!bootstrap.sh
-!cluster.yaml
-
-!README.md
-
 # ...even if they are in subdirectories
 !*/

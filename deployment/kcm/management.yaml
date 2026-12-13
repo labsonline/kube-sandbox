@@ -63,7 +63,7 @@ spec:
     #     #   name: maas-variables
     #     #   namespace: kcm-system
     #     config:
-    #       MAAS_ENDPOINT: "http://{{ .Cluster.metadata.maas }}"
+    #       MAAS_ENDPOINT: "${MAAS_ENDPOINT}"
     #     deployment:
     #       containers:
     #         - name: manager

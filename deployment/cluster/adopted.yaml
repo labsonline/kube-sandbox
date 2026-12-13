@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Adopt an existing cluster, for example the kind cluster of config/adopted.yaml.
+# Create the kubeconfig Secret first (never commit it):
+#
+#   # Uncomment the service-node-port-range patch in config/adopted.yaml first.
+#   kind create cluster --config config/adopted.yaml
+#   # --internal: reachable from a management cluster running in kind on the same Docker network.
+#   kind get kubeconfig --name adopted --internal > kubeconfig
+#   kubectl create secret generic adopted-cluster-identity -n clusters --from-file=value=kubeconfig
+#   kubectl label secret adopted-cluster-identity -n clusters k0rdent.mirantis.com/component=kcm
+#
+# Apply with: envsubst < deployment/cluster/adopted.yaml | kubectl apply -f -
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: Credential
+metadata:
+  name: adopted-cluster-cred
+  namespace: clusters
+spec:
+  identityRef:
+    apiVersion: v1
+    kind: Secret
+    name: adopted-cluster-identity
+    namespace: clusters
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: ClusterDeployment
+metadata:
+  name: adopted
+  namespace: clusters
+spec:
+  template: adopted-cluster-1-0-2
+  credential: adopted-cluster-cred
+  config:
+    clusterAnnotations:
+      domain: ${DOMAIN}
+    clusterLabels:
+      app.kubernetes.io/ca-issuer: enabled
+      app.kubernetes.io/gateway: enabled
+  serviceSpec:
+    services:
+      # config/adopted.yaml disables the default CNI and kube-proxy.
+      - name: cilium
+        namespace: kube-system
+        template: cni-1-1-0
+        values: |
+          cilium:
+            enabled: true
+            kubeProxyReplacement: true
+            k8sServiceHost: adopted-control-plane
+            k8sServicePort: 6443
+            operator:
+              replicas: 1
+      - name: openebs
+        namespace: kube-system
+        template: csi-1-1-0
+        dependsOn:
+          - name: cilium
+            namespace: kube-system
+      - name: envoy
+        namespace: kube-system
+        template: gwapi-1-0-10
+        dependsOn:
+          - name: cilium
+            namespace: kube-system
+        values: |
+          envoy:
+            config:
+              envoyGateway:
+                gateway:
+                  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+                provider:
+                  type: Kubernetes
+                logging:
+                  level:
+                    default: info
+                extensionApis: {}
+            classes:
+              - name: envoy
+                # parametersRef:
+                #   group: gateway.envoyproxy.io
+                #   kind: EnvoyProxy
+                #   name: envoy-proxy
+                #   namespace: kube-system
+            # proxies:
+            #   - name: envoy-proxy
+            #     serviceType: NodePort
+            #     patch:
+            #       type: JSONMerge
+            #       value:
+            #         spec:
+            #           ports:
+            #             - name: http
+            #               nodePort: 80
+            #               port: 80
+            #               protocol: TCP
+            #               targetPort: 10080
+            #             - name: https
+            #               nodePort: 443
+            #               port: 443
+            #               protocol: TCP
+            #               targetPort: 10443
+            #     logging:
+            #       level:
+            #         default: info
