@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,7 +9,9 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      app.kubernetes.io/profile: monitoring
+      app.kubernetes.io/monitoring: enabled
+  dependsOn:
+    - core
   serviceSpec:
     priority: 100
     services:
@@ -15,12 +19,15 @@ spec:
         name: monitoring
         namespace: sre
         values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $otlp := index $a "otlp-endpoint" | default (printf "otlp.%s:443" $domain) }}
           node-agent:
             enabled: true
             config:
               exporters:
                 otlp:
-                  endpoint: otlp.{{ .Cluster.metadata.annotations.domain }}:443
+                  endpoint: {{ $otlp }}
                   tls:
                     insecure: true
           cluster-agent:
@@ -28,25 +35,6 @@ spec:
             config:
               exporters:
                 otlp:
-                  endpoint: otlp.{{ .Cluster.metadata.annotations.domain }}:443
+                  endpoint: {{ $otlp }}
                   tls:
                     insecure: true
-          # secret:
-          #   enabled: true
-          #   externalSecrets:
-          #     - kind: ExternalSecret
-          #       name: clickstack-ingest-key
-          #       hook: pre-install,pre-upgrade
-          #       externalSecretSpec:
-          #         refreshInterval: 1h
-          #         secretStoreRef:
-          #           name: central-store
-          #           kind: ClusterSecretStore
-          #         target:
-          #           name: clickstack-ingest-key
-          #           creationPolicy: Owner
-          #         data:
-          #           - secretKey: key
-          #             remoteRef:
-          #               key: clickstack/ingest-key
-          #               property: key

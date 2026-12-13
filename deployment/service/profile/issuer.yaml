@@ -1,3 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Clusters calling a peer with a private CA set the `peer-ca: "true"` annotation and
+# create Secret `peer-ca` (key `ca.crt`) in the `cert-manager` namespace.
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,7 +12,7 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      app.kubernetes.io/profile: ca-issuer
+      app.kubernetes.io/ca-issuer: enabled
   dependsOn:
     - core
   serviceSpec:
@@ -18,28 +23,70 @@ spec:
         namespace: cert-manager
         values: |
           issuers:
-            - name: ca-issuer
-              clustered: true
+            - name: ca-issuer-self-signed
               selfSigned: true
+              wait: true
               secret:
                 create: false
-            # - name: ca-issuer
-            #   clustered: true
-            #   type: acme
-            #   secret:
-            #     create: false
-            #     tsig: tsig-secret
-            #   acme:
-            #     email: "{{ .Cluster.metadata.name }}@{{ .Cluster.metadata.annotations.domain }}"
-            #     server: "https://{{ .Cluster.metadata.vault }}/v1/sandbox/pki/acme/directory"
-            #     zones:
-            #       - {{ .Cluster.metadata.name }}.{{ .Cluster.metadata.annotations.domain }}
-            #       - "*.{{ .Cluster.metadata.name }}.{{ .Cluster.metadata.annotations.domain }}"
-            #     provider:
-            #       type: rfc2136
-            #       nameserver: {{ .Cluster.metadata.annotations.nameserver }}:53
-            #       tsigAlgorithm: HMACSHA256
-            #       tsigKeyName: certmanager
-            #       tsigSecretSecretRef:
-            #         name: tsig-secret
-            #         key: secret
+            - name: ca-issuer
+              clustered: true
+              type: ca
+              wait: true
+              hookWeight: 20
+              secret:
+                name: ca-issuer-tls
+                create: false
+          certificates:
+            - name: ca-issuer
+              duration: 87600h
+              renewal: 8760h
+              isCA: true
+              wait: true
+              subject:
+                organizations:
+                  - {{ .Cluster.metadata.name }}
+              dns:
+                name: ca-issuer
+                aliases: []
+                addresses: []
+                usages:
+                  - cert sign
+                  - crl sign
+              issuerRef:
+                name: ca-issuer-self-signed
+                kind: Issuer
+      - template: ca-1-3-0
+        name: trust
+        namespace: cert-manager
+        dependsOn:
+          - name: ca-issuer
+            namespace: cert-manager
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $peerCA := index $a "peer-ca" | default "false" }}
+          issuers: []
+          bundles:
+            - name: ca-issuer
+              wait: true
+              sources:
+                - secret:
+                    name: ca-issuer-tls
+                    key: ca.crt
+          {{- if eq $peerCA "true" }}
+                - secret:
+                    name: peer-ca
+                    key: ca.crt
+          {{- end }}
+              target:
+                secret:
+                  key: ca.crt
+                namespaceSelector:
+                  matchExpressions:
+                    - key: kubernetes.io/metadata.name
+                      operator: In
+                      values:
+                        - cicd
+                        - minio
+                        - sre
+                        - temporal
+                        - ucp

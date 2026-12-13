@@ -1,0 +1,219 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: MultiClusterService
+metadata:
+  name: registry
+spec:
+  clusterSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: Helm
+      app.kubernetes.io/registry: enabled
+  dependsOn:
+    - core
+    - gateway
+  serviceSpec:
+    priority: 100
+    services:
+      - template: msr-4-13-9
+        name: msr
+        namespace: cicd
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $realm := index $a "keycloak-realm" | default "kubebox" }}
+          {{- $region := index $a "minio-site-region" | default "us-east-1" }}
+          {{- $iam := index $a "iam-url" | default (printf "https://iam.%s" $domain) }}
+          {{- $s3 := index $a "s3-url" | default (printf "https://s3.%s" $domain) }}
+          msr:
+            externalURL: https://msr.{{ $domain }}
+            existingSecretAdminPassword: msr-admin-password
+            existingSecretSecretKey: msr-encryption-key
+            expose:
+              type: route
+              route:
+                parentRefs:
+                  - name: default-gateway-listeners
+                    kind: ListenerSet
+                    namespace: kube-system
+                hosts:
+                  - msr.{{ $domain }}
+            persistence:
+              enabled: true
+              resourcePolicy: keep
+              persistentVolumeClaim:
+                registry:
+                  accessMode: ReadWriteOnce
+                  size: 5Gi
+                jobservice:
+                  jobLog:
+                    accessMode: ReadWriteOnce
+                    size: 5Gi
+                trivy:
+                  accessMode: ReadWriteOnce
+                  size: 5Gi
+              imageChartStorage:
+                disableredirect: true
+                caBundleSecretName: ca-issuer
+                type: s3
+                s3:
+                  existingSecret: msr-minio-secret
+                  region: {{ $region }}
+                  bucket: msr
+                  regionendpoint: {{ $s3 }}
+                  encrypt: true
+                  secure: true
+                  v4auth: true
+            caBundleSecretName: ca-issuer
+            caSecretName: ca-issuer
+            nginx:
+              replicas: 1
+            portal:
+              replicas: 1
+            core:
+              replicas: 1
+              extraEnvVars:
+                - name: CONFIG_OVERWRITE_JSON
+                  valueFrom:
+                    secretKeyRef:
+                      name: msr-oidc-credential
+                      key: CONFIG_OVERWRITE_JSON
+            jobservice:
+              replicas: 1
+            registry:
+              replicas: 1
+            trivy:
+              replicas: 1
+            exporter:
+              replicas: 1
+            database:
+              type: external
+              external:
+                sslmode: require
+                host: msr-postgres-primary.cicd.svc.cluster.local
+                port: 5432
+                coreDatabase: msr-postgres
+                username: msr-postgres
+                existingSecret: msr-postgres-pguser-msr-postgres
+            redis:
+              type: external
+              external:
+                addr: msrcache-master.cicd.svc.cluster.local:6379
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: msr-admin-password
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  target:
+                    creationPolicy: Orphan
+                    immutable: true
+                    template:
+                      data:
+                        HARBOR_ADMIN_PASSWORD: "{{`{{ .password }}`}}"
+                  dataFrom:
+                    - sourceRef:
+                        generatorRef:
+                          apiVersion: generators.external-secrets.io/v1alpha1
+                          kind: ClusterGenerator
+                          name: password-generator
+              - kind: ExternalSecret
+                name: msr-encryption-key
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  target:
+                    creationPolicy: Orphan
+                    immutable: true
+                    template:
+                      data:
+                        secretKey: "{{`{{ .password | trunc 16 }}`}}"
+                  dataFrom:
+                    - sourceRef:
+                        generatorRef:
+                          apiVersion: generators.external-secrets.io/v1alpha1
+                          kind: ClusterGenerator
+                          name: password-generator
+              - kind: ExternalSecret
+                name: msr-oidc-credential
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      data:
+                        CONFIG_OVERWRITE_JSON: |-
+                          {
+                            "auth_mode": "oidc_auth",
+                            "oidc_name": "Keycloak",
+                            "oidc_endpoint": "{{ $iam }}/realms/{{ $realm }}",
+                            "oidc_client_id": "msr",
+                            "oidc_client_secret": "{{`{{ .clientSecret }}`}}",
+                            "oidc_scope": "openid,profile,email,offline_access",
+                            "oidc_user_claim": "email",
+                            "oidc_groups_claim": "groups",
+                            "oidc_admin_group": "msr-admins",
+                            "oidc_auto_onboard": true,
+                            "oidc_verify_cert": true
+                          }
+                  data:
+                    - secretKey: clientSecret
+                      remoteRef:
+                        key: oidc/msr
+                        property: client-secret
+              - name: msr-minio-secret
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      data:
+                        REGISTRY_STORAGE_S3_ACCESSKEY: msr
+                        REGISTRY_STORAGE_S3_SECRETKEY: '{{`{{ .PASSWORD }}`}}'
+                  data:
+                    - secretKey: PASSWORD
+                      remoteRef:
+                        key: s3/msr
+                        property: password
+                kind: ExternalSecret
+          data:
+            enabled: true
+            postgres:
+              enabled: true
+              instances:
+                - name: msrdb
+                  replicas: 1
+                  dataVolumeClaimSpec:
+                    accessModes:
+                      - ReadWriteOnce
+                    resources:
+                      requests:
+                        storage: 5Gi
+              proxy:
+                pgBouncer:
+                  replicas: 1
+              backups:
+                enabled: true
+            redisreplication:
+              enabled: true
+              redisReplication:
+                name: msrcache
+                clusterSize: 1
+              storageSpec:
+                volumeClaimTemplate:
+                  spec:
+                    storageClassName: openebs-hostpath
+                    accessModes:
+                      - ReadWriteOnce
+                    resources:
+                      requests:
+                        storage: 1Gi
