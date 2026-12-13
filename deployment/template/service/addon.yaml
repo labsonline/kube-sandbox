@@ -5,17 +5,17 @@ metadata:
   name: addon
   namespace: kcm-system
 spec:
-  # TODO: gitea
-  # TODO: lgtm
-  # TODO: sonarqube
   supportedTemplates:
-    - name: aistor-1-0-0
-    - name: coder-2-35-2
-    - name: gatekeeper-3-23-0
-    - name: knative-1-22-3
-    - name: ldap-2026-1-0
-    - name: monitoring-4-3-1
-    - name: msr-4-13-6
-    - name: netbird-0.8.0
-    - name: netbox-8-3-38
-    - name: vault-0-28-6
+    - name: aistor-1-2-0
+    - name: coder-2-40-0
+    - name: data-1-0-1
+    - name: edns-1-24-0
+    - name: gitea-12-7-0
+    - name: keycloak-26-8-2
+    - name: monitoring-7-0-1
+    - name: msr-4-13-9
+    - name: netbird-0-9-0
+    - name: netbox-8-4-0
+    - name: sonarqube-2026-5-1008
+    - name: temporal-1-8-0
+    - name: vault-0-30-8

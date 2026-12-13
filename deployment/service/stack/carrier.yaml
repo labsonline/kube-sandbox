@@ -2,12 +2,12 @@
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
 metadata:
-  name: openstack
+  name: carrier
 spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      multi-cluster-service: openstack
+      multi-cluster-service: carrier
   dependsOn: []
   serviceSpec:
     priority: 100
@@ -18,9 +18,5 @@ spec:
       #   namespace: ucp
       #   dependsOn: []
       #   values: ""
-      # TODO: openstack
-      # - template: openstack-1-0-3
-      #   name: openstack
-      #   namespace: ucp
-      #   dependsOn: []
-      #   values: ""
+      # TODO: kubevirt
+      # TODO: temporalproxy

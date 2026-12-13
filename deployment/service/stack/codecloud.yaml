@@ -2,12 +2,12 @@
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
 metadata:
-  name: code-cloud
+  name: codecloud
 spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      multi-cluster-service: code-cloud
+      multi-cluster-service: codecloud
   dependsOn: []
   serviceSpec:
     priority: 100
@@ -15,7 +15,7 @@ spec:
       # TODO: coder
       # - template: coder-2-35-2
       #   name: coder
-      #   namespace: code-cloud
+      #   namespace: cicd
       #   dependsOn: []
       #   values: ""
       # TODO: gitea

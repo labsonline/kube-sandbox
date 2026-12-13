@@ -9,10 +9,14 @@ spec:
   accessRules:
     - targetNamespaces:
         list:
-          - default
+          - sre
       clusterTemplateChains:
-        - maas
+        - adopted
+        - kubevirt
+        - remote
+        # - maas
       serviceTemplateChains:
         - cni
         - csi
         - core
+        - addon

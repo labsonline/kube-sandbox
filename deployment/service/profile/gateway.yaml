@@ -1,0 +1,48 @@
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: MultiClusterService
+metadata:
+  name: gateway
+spec:
+  clusterSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: Helm
+      app.kubernetes.io/profile: gateway
+  dependsOn:
+    - core
+    - ca-issuer
+  serviceSpec:
+    priority: 100
+    services:
+      - template: gateway-1-2-3
+        name: gateway
+        namespace: kube-system
+        values: |
+          gateways:
+            - name: default-gateway
+              className: envoy
+              listeners:
+                - name: insecure
+                  port: 80
+                  protocol: HTTP
+                  hostname: "*.{{ .Cluster.metadata.name }}.{{ .Cluster.metadata.annotations.domain }}"
+                  allowedRoutes:
+                    namespaces:
+                      from: All
+                    kinds:
+                      - kind: HTTPRoute
+                - name: secure
+                  port: 443
+                  protocol: HTTPS
+                  hostname: "*.{{ .Cluster.metadata.name }}.{{ .Cluster.metadata.annotations.domain }}"
+                  allowedRoutes:
+                    namespaces:
+                      from: All
+                    kinds:
+                      - kind: GRPCRoute
+                      - kind: HTTPRoute
+                  tls:
+                    mode: Terminate
+                    certificateRefs:
+                      - name: https-gw-cert
+                        issuer: ca-issuer

@@ -12,8 +12,8 @@ spec:
   serviceSpec:
     priority: 100
     services: []
-      # TODO: grafana
-      # TODO: ldap
+      # TODO: keycloak
+      # TODO: temporal
       # - template: ldap-2026-1-0
       #   name: netbox
       #   namespace: ucp

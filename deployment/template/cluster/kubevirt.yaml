@@ -1,0 +1,10 @@
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: ClusterTemplateChain
+metadata:
+  name: kubevirt
+  namespace: kcm-system
+spec:
+  supportedTemplates:
+    - name: kubevirt-hosted-cp-1-0-10
+    - name: kubevirt-standalone-cp-1-0-12

@@ -1,0 +1,66 @@
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: Management
+metadata:
+  name: kcm
+  labels:
+    k0rdent.mirantis.com/component: kcm
+spec:
+  release: k0rdent-enterprise-1-4-1
+  core:
+    capi: {}
+    kcm:
+      config:
+        resources: {}
+        replicas: 1
+        flux2:
+          enabled: true
+          kustomizeController:
+            create: true
+            container:
+              additionalArgs:
+                - --watch-label-selector=k0rdent.mirantis.com/managed=true
+        cert-manager:
+          extraArgs:
+            - --enable-gateway-api
+        kcm-regional:
+          cert-manager:
+            config:
+              enableGatewayAPI: true
+          telemetry:
+            mode: disabled
+        k0rdent-ui:
+          enabled: true
+          auth:
+            basic:
+              enabled: true
+              username: admin
+              secretKeyRef:
+                name: k0rdent-ui-basic-auth
+                key: password
+        datasourceController:
+          resources: {}
+          replicas: 1
+        licenseController:
+          resources: {}
+          replicas: 1
+  providers:
+    - name: cluster-api-provider-ipam
+    - name: cluster-api-provider-k0sproject-k0smotron
+    - name: cluster-api-provider-kubevirt
+    - name: projectsveltos
+    # - name: cluster-api-provider-maas
+    #   template: cluster-api-provider-maas-0-9-0
+    #   config:
+    #     global:
+    #       registry: ""
+    #     # configSecret:
+    #     #   create: false
+    #     #   name: maas-variables
+    #     #   namespace: kcm-system
+    #     config:
+    #       MAAS_ENDPOINT: "http://{{ .Cluster.metadata.maas }}"
+    #     deployment:
+    #       containers:
+    #         - name: manager
+    #           imageUrl: ghcr.io/labsonline/capi/cluster-api-provider-maas-controller:v0.9.0

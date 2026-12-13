@@ -7,11 +7,10 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-  dependsOn: []
   serviceSpec:
     priority: 100
     services:
-      - template: gwapi-1-0-5
+      - template: gwapi-1-0-10
         name: envoy
         namespace: kube-system
         values: |
@@ -39,27 +38,26 @@ spec:
                   level:
                     default: info
                 extensionApis: {}
-      - template: ca-1-0-6
+      - template: ca-1-3-0
         name: cert-manager
         namespace: cert-manager
-        # dependsOn:
-        #   - name: envoy
-        #     namespace: kube-system
+        dependsOn:
+          - name: envoy
+            namespace: kube-system
         values: |
-          issuers:
-            - name: ca-issuer-self-signed
-              clustered: true
-              selfSigned: true
-              secret:
-                create: false
+          issuers: []
+            # - name: ca-issuer-self-signed
+            #   clustered: true
+            #   selfSigned: true
+            #   secret:
+            #     create: false
           certmanager:
             enabled: true
             config:
               enableGatewayAPI: true
-      - template: eso-2-8-0
+      - template: eso-2-15-0
         name: external-secret-operator
         namespace: operators
-        dependsOn: []
         values: |
           eso:
             enabled: true

@@ -1,0 +1,23 @@
+# helm install kcm oci://registry.mirantis.com/k0rdent-enterprise/charts/k0rdent-enterprise -n kcm-system --create-namespace --set kordent-ui.enabled=false
+---
+controller:
+  templatesRepoURL: oci://registry.mirantis.com/k0rdent-enterprise/charts
+  globalRegistry: registry.mirantis.com/k0rdent-enterprise
+  globalK0sURL: https://get.mirantis.com/k0rdent-enterprise/k0s
+  createManagement: false
+  createAccessManagement: false
+  createRelease: false
+  createTemplates: true
+resources: {}
+flux2:
+  kustomizeController:
+    create: true
+    container:
+      additionalArgs:
+        - --watch-label-selector=k0rdent.mirantis.com/managed=true
+datasourceController:
+  resources: {}
+  replicas: 1
+licenseController:
+  resources: {}
+  replicas: 1
