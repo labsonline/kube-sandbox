@@ -1,0 +1,698 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Runs on `carrier` (or `harbor`). Buckets and users are created here and their passwords
+# published to Vault under `s3/<app>` for the consuming clusters.
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: MultiClusterService
+metadata:
+  name: minio
+spec:
+  clusterSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: Helm
+      app.kubernetes.io/minio: enabled
+  dependsOn:
+    - core
+    - gateway
+  serviceSpec:
+    priority: 100
+    services:
+      - template: aistor-1-2-0
+        name: minio-operator
+        namespace: operators
+        values: |
+          operator:
+            enabled: true
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: minio-license
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1m
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  data:
+                    - secretKey: minio.license
+                      remoteRef:
+                        key: minio/license
+                        property: key
+      - template: aistor-1-2-0
+        name: minio
+        namespace: minio
+        dependsOn:
+          - name: minio-operator
+            namespace: operators
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $realm := index $a "keycloak-realm" | default "kubebox" }}
+          {{- $siteName := index $a "minio-site-name" | default .Cluster.metadata.name }}
+          {{- $region := index $a "minio-site-region" | default "us-east-1" }}
+          {{- $iam := index $a "iam-url" | default (printf "https://iam.%s" $domain) }}
+          {{- $vaultRemote := hasKey $a "vault-url" }}
+          {{- $vault := index $a "vault-url" | default "https://vault.ucp.svc.cluster.local:8200" }}
+          aistor:
+            enabled: true
+            secrets:
+              name: minio-env-configuration
+              existingSecret: true
+            objectStore:
+              name: minio
+              existingSecret: true
+              configuration:
+                name: minio-env-configuration
+              env:
+                - name: MINIO_SITE_NAME
+                  value: {{ $siteName }}
+                - name: MINIO_SITE_REGION
+                  value: {{ $region }}
+                - name: MINIO_BROWSER_REDIRECT_URL
+                  value: https://minio.{{ $domain }}
+                - name: MINIO_COMPRESSION_ENABLE
+                  value: "on"
+                - name: MINIO_COMPRESSION_EXTENSIONS
+                  value: .txt,.log,.csv,.json,.tar,.xml,.bin,.pdf
+                - name: MINIO_COMPRESSION_MIME_TYPES
+                  value: text/*,application/json,application/xml
+                - name: MINIO_IDENTITY_OPENID_DISPLAY_NAME
+                  value: Keycloak
+                - name: MINIO_IDENTITY_OPENID_CONFIG_URL
+                  value: {{ $iam }}/realms/{{ $realm }}/.well-known/openid-configuration
+                - name: MINIO_IDENTITY_OPENID_CLIENT_ID
+                  value: minio
+                - name: MINIO_IDENTITY_OPENID_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: minio-oidc-client
+                      key: client-secret
+                - name: MINIO_IDENTITY_OPENID_SCOPES
+                  value: openid,profile,email
+                - name: MINIO_IDENTITY_OPENID_REDIRECT_URI
+                  value: https://minio.{{ $domain }}/oauth_callback
+                - name: MINIO_IDENTITY_OPENID_CLAIM_NAME
+                  value: policy
+              certificates:
+                trustedCAs:
+                  - name: ca-issuer
+              pools:
+                - name: pool-0
+                  servers: 1
+                  size: 25Gi
+              kes:
+                replicas: 1
+          {{- if $vaultRemote }}
+                env:
+                  - name: VAULT_APPROLE_SECRET
+                    valueFrom:
+                      secretKeyRef:
+                        name: minio-kes-approle
+                        key: secret-id
+          {{- end }}
+                keyName: minio-key
+                serviceAccountName: minio-sa
+                trustedCAs:
+                  - name: ca-issuer
+                configuration: |-
+                  address: :7373
+                  tls:
+                    key: /tmp/kes/server.key
+                    cert: /tmp/kes/server.crt
+                  admin:
+                    # Operator-injected client identity (MinIO and the sidecar authenticate with it).
+                    # Run envsubst with an explicit variable list so this one is left untouched.
+                    identity: ${MINIO_KES_IDENTITY}
+                  cache:
+                    expiry:
+                      any: 5m0s
+                      unused: 20s
+                  log:
+                    error: on
+                    audit: off
+                  keystore:
+                    # fs is not recommended outside dev; switch to a real KMS (e.g. vault) for production.
+                    # fs:
+                    #   path: /tmp/kes/keys
+                    vault:
+                      endpoint: {{ $vault }}
+                      engine: secret
+                      version: v2
+                      prefix: minio/kes
+                      # Kubernetes auth: no static secret in this config. Needs a Vault/OpenBao role
+                      # bound to the KES service account (see kes.serviceAccountName).
+          {{- if $vaultRemote }}
+                      approle:
+                        engine: approle
+                        id: {{ index $a "minio-kes-approle-id" }}
+                        secret: ${VAULT_APPROLE_SECRET}
+                        retry: 15s
+          {{- else }}
+                      kubernetes:
+                        engine: kubernetes
+                        role: minio-kes
+                        jwt: /var/run/secrets/kubernetes.io/serviceaccount/token
+                        retry: 15s
+          {{- end }}
+                      status:
+                        ping: 10s
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: minio-env-configuration
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshPolicy: CreatedOnce
+                  target:
+                    creationPolicy: Orphan
+                    immutable: true
+                    template:
+                      data:
+                        config.env: |-
+                          export MINIO_ROOT_USER=admin
+                          export MINIO_ROOT_PASSWORD="{{`{{ .password }}`}}"
+                  dataFrom:
+                    - sourceRef:
+                        generatorRef:
+                          apiVersion: generators.external-secrets.io/v1alpha1
+                          kind: ClusterGenerator
+                          name: password-generator
+              - kind: ExternalSecret
+                name: minio-oidc-client
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  data:
+                    - secretKey: client-secret
+                      remoteRef:
+                        key: oidc/minio
+                        property: client-secret
+          gateway:
+            enabled: true
+            routes:
+              - name: minio-http-route
+                kind: HTTPRoute
+                hostnames:
+                  - s3.{{ $domain }}
+                rules:
+                  - matches:
+                      - path:
+                          type: PathPrefix
+                          value: /
+                    backendRefs:
+                      - name: "{{`{{ .Release.Name }}`}}"
+                        port: 443
+                listeners:
+                  - kind: ListenerSet
+                    name: default-gateway-listeners
+                    namespace: kube-system
+              - name: minio-console-http-route
+                kind: HTTPRoute
+                hostnames:
+                  - minio.{{ $domain }}
+                rules:
+                  - matches:
+                      - path:
+                          type: PathPrefix
+                          value: /
+                    backendRefs:
+                      - name: "{{`{{ .Release.Name }}`}}-console"
+                        port: 9443
+                listeners:
+                  - kind: ListenerSet
+                    name: default-gateway-listeners
+                    namespace: kube-system
+            policies:
+              - name: minio-api-backend-tls
+                validation:
+                  hostname: "{{`{{ .Release.Name }}`}}.{{`{{ .Release.Namespace }}`}}.svc.cluster.local"
+                  caCertificateRefs:
+                    - group: ""
+                      kind: ConfigMap
+                      name: kube-root-ca.crt
+                targetRefs:
+                  - group: ""
+                    kind: Service
+                    name: "{{`{{ .Release.Name }}`}}"
+              - name: minio-console-backend-tls
+                validation:
+                  hostname: "{{`{{ .Release.Name }}`}}-console.{{`{{ .Release.Namespace }}`}}.svc.cluster.local"
+                  caCertificateRefs:
+                    - group: ""
+                      kind: ConfigMap
+                      name: kube-root-ca.crt
+                targetRefs:
+                  - group: ""
+                    kind: Service
+                    name: "{{`{{ .Release.Name }}`}}-console"
+      - template: eso-2-15-0
+        name: msr-credentials
+        namespace: minio
+        values: |
+          externalSecrets:
+            - name: msr-minio-secret
+              externalSecretSpec:
+                refreshPolicy: CreatedOnce
+                target:
+                  creationPolicy: Orphan
+                  immutable: true
+                  template:
+                    data:
+                      PASSWORD: "{{`{{ .password }}`}}"
+                dataFrom:
+                  - sourceRef:
+                      generatorRef:
+                        apiVersion: generators.external-secrets.io/v1alpha1
+                        kind: ClusterGenerator
+                        name: password-generator
+          pushSecrets:
+            - name: s3-msr
+              secretName: msr-minio-secret
+              secretStoreRefs:
+                - {name: external-secrets-store-vault, kind: ClusterSecretStore}
+              data:
+                - match:
+                    secretKey: PASSWORD
+                    remoteRef:
+                      remoteKey: s3/msr
+                      property: password
+      - template: aistor-1-2-0
+        name: msr-object-store
+        namespace: minio
+        dependsOn:
+          - name: minio
+            namespace: minio
+          - name: minio-operator
+            namespace: operators
+          - name: msr-credentials
+            namespace: minio
+        values: |
+          job:
+            enabled: true
+            name: create-minio-bucket-job
+            commands:
+              - name: create-msr-bucket
+                command:
+                  - mc
+                  - mb
+                  - myminio/msr
+              - name: add-minio-user
+                op: admin/user/add
+                args:
+                  user: msr
+                  password: $(PASSWORD)
+                env:
+                  - name: PASSWORD
+                    valueFrom:
+                      secretKeyRef:
+                        name: msr-minio-secret
+                        key: PASSWORD
+              - name: create-minio-policy
+                op: admin/policy/create
+                args:
+                  name: minioBucketAccess
+                  policy: /policies/bucket-policy.json
+                volumeMounts:
+                  - name: policies
+                    mountPath: /policies
+                volumes:
+                  - name: policies
+                    configMap:
+                      name: minio-minio-policies
+                      items:
+                        - key: bucket-policy.json
+                          path: bucket-policy.json
+              - name: attach-minio-policy
+                op: admin/policy/attach
+                dependsOn:
+                  - add-minio-user
+                  - create-minio-policy
+                args:
+                  policy: minioBucketAccess
+                  user: msr
+            serviceAccountName:
+              create: true
+              name: minio-minio-job
+            config:
+              create: true
+              name: minio-minio-policies
+              policy: |
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": ["s3:*"],
+                      "Resource": [
+                        "arn:aws:s3:::msr",
+                        "arn:aws:s3:::msr/*"
+                      ]
+                    }
+                  ]
+                }
+            objectStore:
+              name: minio
+              policy:
+                enabled: true
+                policies:
+                  - consoleAdmin
+      - template: eso-2-15-0
+        name: temporal-credentials
+        namespace: minio
+        values: |
+          externalSecrets:
+            - name: temporal-minio-secret
+              externalSecretSpec:
+                refreshPolicy: CreatedOnce
+                target:
+                  creationPolicy: Orphan
+                  immutable: true
+                  template:
+                    data:
+                      PASSWORD: "{{`{{ .password }}`}}"
+                dataFrom:
+                  - sourceRef:
+                      generatorRef:
+                        apiVersion: generators.external-secrets.io/v1alpha1
+                        kind: ClusterGenerator
+                        name: password-generator
+          pushSecrets:
+            - name: s3-temporal
+              secretName: temporal-minio-secret
+              secretStoreRefs:
+                - {name: external-secrets-store-vault, kind: ClusterSecretStore}
+              data:
+                - match:
+                    secretKey: PASSWORD
+                    remoteRef:
+                      remoteKey: s3/temporal
+                      property: password
+      - template: aistor-1-2-0
+        name: temporal-object-store
+        namespace: minio
+        dependsOn:
+          - name: minio
+            namespace: minio
+          - name: minio-operator
+            namespace: operators
+          - name: temporal-credentials
+            namespace: minio
+        values: |
+          job:
+            enabled: true
+            name: temporal-create-minio-bucket-job
+            commands:
+              - name: create-temporal-bucket
+                command:
+                  - mc
+                  - mb
+                  - myminio/temporal
+              - name: add-minio-user
+                op: admin/user/add
+                args:
+                  user: temporal
+                  password: $(PASSWORD)
+                env:
+                  - name: PASSWORD
+                    valueFrom:
+                      secretKeyRef:
+                        name: temporal-minio-secret
+                        key: PASSWORD
+              - name: create-minio-policy
+                op: admin/policy/create
+                args:
+                  name: temporalBucketAccess
+                  policy: /policies/bucket-policy.json
+                volumeMounts:
+                  - name: policies
+                    mountPath: /policies
+                volumes:
+                  - name: policies
+                    configMap:
+                      name: temporal-minio-policies
+                      items:
+                        - key: bucket-policy.json
+                          path: bucket-policy.json
+              - name: attach-minio-policy
+                op: admin/policy/attach
+                dependsOn:
+                  - add-minio-user
+                  - create-minio-policy
+                args:
+                  policy: temporalBucketAccess
+                  user: temporal
+            serviceAccountName:
+              create: true
+              name: temporal-minio-job
+            config:
+              create: true
+              name: temporal-minio-policies
+              policy: |
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": ["s3:*"],
+                      "Resource": [
+                        "arn:aws:s3:::temporal",
+                        "arn:aws:s3:::temporal/*"
+                      ]
+                    }
+                  ]
+                }
+            objectStore:
+              name: minio
+              policy:
+                enabled: true
+                policies:
+                  - consoleAdmin
+      - template: eso-2-15-0
+        name: gitea-credentials
+        namespace: minio
+        values: |
+          externalSecrets:
+            - name: gitea-minio-secret
+              externalSecretSpec:
+                refreshPolicy: CreatedOnce
+                target:
+                  creationPolicy: Orphan
+                  immutable: true
+                  template:
+                    data:
+                      PASSWORD: "{{`{{ .password }}`}}"
+                dataFrom:
+                  - sourceRef:
+                      generatorRef:
+                        apiVersion: generators.external-secrets.io/v1alpha1
+                        kind: ClusterGenerator
+                        name: password-generator
+          pushSecrets:
+            - name: s3-gitea
+              secretName: gitea-minio-secret
+              secretStoreRefs:
+                - {name: external-secrets-store-vault, kind: ClusterSecretStore}
+              data:
+                - match:
+                    secretKey: PASSWORD
+                    remoteRef:
+                      remoteKey: s3/gitea
+                      property: password
+      - template: aistor-1-2-0
+        name: gitea-object-store
+        namespace: minio
+        dependsOn:
+          - name: minio
+            namespace: minio
+          - name: minio-operator
+            namespace: operators
+          - name: gitea-credentials
+            namespace: minio
+        values: |
+          job:
+            enabled: true
+            name: gitea-create-minio-bucket-job
+            commands:
+              - name: create-gitea-bucket
+                command:
+                  - mc
+                  - mb
+                  - myminio/gitea
+              - name: add-minio-user
+                op: admin/user/add
+                args:
+                  user: gitea
+                  password: $(PASSWORD)
+                env:
+                  - name: PASSWORD
+                    valueFrom:
+                      secretKeyRef:
+                        name: gitea-minio-secret
+                        key: PASSWORD
+              - name: create-minio-policy
+                op: admin/policy/create
+                args:
+                  name: giteaBucketAccess
+                  policy: /policies/bucket-policy.json
+                volumeMounts:
+                  - name: policies
+                    mountPath: /policies
+                volumes:
+                  - name: policies
+                    configMap:
+                      name: gitea-minio-policies
+                      items:
+                        - key: bucket-policy.json
+                          path: bucket-policy.json
+              - name: attach-minio-policy
+                op: admin/policy/attach
+                dependsOn:
+                  - add-minio-user
+                  - create-minio-policy
+                args:
+                  policy: giteaBucketAccess
+                  user: gitea
+            serviceAccountName:
+              create: true
+              name: gitea-minio-job
+            config:
+              create: true
+              name: gitea-minio-policies
+              policy: |
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": ["s3:*"],
+                      "Resource": [
+                        "arn:aws:s3:::gitea",
+                        "arn:aws:s3:::gitea/*"
+                      ]
+                    }
+                  ]
+                }
+            objectStore:
+              name: minio
+              policy:
+                enabled: true
+                policies:
+                  - consoleAdmin
+      - template: eso-2-15-0
+        name: sonarqube-credentials
+        namespace: minio
+        values: |
+          externalSecrets:
+            - name: sonarqube-minio-secret
+              externalSecretSpec:
+                refreshPolicy: CreatedOnce
+                target:
+                  creationPolicy: Orphan
+                  immutable: true
+                  template:
+                    data:
+                      PASSWORD: "{{`{{ .password }}`}}"
+                dataFrom:
+                  - sourceRef:
+                      generatorRef:
+                        apiVersion: generators.external-secrets.io/v1alpha1
+                        kind: ClusterGenerator
+                        name: password-generator
+          pushSecrets:
+            - name: s3-sonarqube
+              secretName: sonarqube-minio-secret
+              secretStoreRefs:
+                - {name: external-secrets-store-vault, kind: ClusterSecretStore}
+              data:
+                - match:
+                    secretKey: PASSWORD
+                    remoteRef:
+                      remoteKey: s3/sonarqube
+                      property: password
+      - template: aistor-1-2-0
+        name: sonarqube-object-store
+        namespace: minio
+        dependsOn:
+          - name: minio
+            namespace: minio
+          - name: minio-operator
+            namespace: operators
+          - name: sonarqube-credentials
+            namespace: minio
+        values: |
+          job:
+            enabled: true
+            name: sonarqube-create-minio-bucket-job
+            commands:
+              - name: create-sonarqube-bucket
+                command:
+                  - mc
+                  - mb
+                  - myminio/sonarqube
+              - name: add-minio-user
+                op: admin/user/add
+                args:
+                  user: sonarqube
+                  password: $(PASSWORD)
+                env:
+                  - name: PASSWORD
+                    valueFrom:
+                      secretKeyRef:
+                        name: sonarqube-minio-secret
+                        key: PASSWORD
+              - name: create-minio-policy
+                op: admin/policy/create
+                args:
+                  name: sonarqubeBucketAccess
+                  policy: /policies/bucket-policy.json
+                volumeMounts:
+                  - name: policies
+                    mountPath: /policies
+                volumes:
+                  - name: policies
+                    configMap:
+                      name: sonarqube-minio-policies
+                      items:
+                        - key: bucket-policy.json
+                          path: bucket-policy.json
+              - name: attach-minio-policy
+                op: admin/policy/attach
+                dependsOn:
+                  - add-minio-user
+                  - create-minio-policy
+                args:
+                  policy: sonarqubeBucketAccess
+                  user: sonarqube
+            serviceAccountName:
+              create: true
+              name: sonarqube-minio-job
+            config:
+              create: true
+              name: sonarqube-minio-policies
+              policy: |
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [
+                    {
+                      "Effect": "Allow",
+                      "Action": ["s3:*"],
+                      "Resource": [
+                        "arn:aws:s3:::sonarqube",
+                        "arn:aws:s3:::sonarqube/*"
+                      ]
+                    }
+                  ]
+                }
+            objectStore:
+              name: minio
+              policy:
+                enabled: true
+                policies:
+                  - consoleAdmin
