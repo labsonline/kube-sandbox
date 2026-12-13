@@ -38,7 +38,7 @@ matching label, `app.kubernetes.io/<name>: enabled`. The `core` services reach e
 
 | Label           | Manifest                                                                    | Delivers                                                                                 |
 | --------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| (all)           | [core.yaml](deployment/service/core.yaml)                                   | Envoy Gateway, cert-manager, trust-manager, External Secrets, generators, data operators |
+| (all)           | [core.yaml](deployment/service/core.yaml)                                   | cert-manager, trust-manager, External Secrets, generators, data operators               |
 | `ca-issuer`     | [profile/issuer.yaml](deployment/service/profile/issuer.yaml)               | Cluster CA and trust bundle                                                              |
 | `gateway`       | [profile/gateway.yaml](deployment/service/profile/gateway.yaml)             | `default-gateway`, listeners, HTTPS redirect                                             |
 | `dns`           | [profile/dns.yaml](deployment/service/profile/dns.yaml)                     | external-dns with RFC 2136                                                               |
@@ -87,7 +87,7 @@ helm install kcm oci://registry.mirantis.com/k0rdent-enterprise/charts/k0rdent-e
   --version 1.4.1 --namespace kcm-system --create-namespace \
   --values deployment/kcm/values.yaml
 
-kubectl apply -f deployment/cluster/namespace.yaml -f deployment/cluster/userdata.yaml
+kubectl apply -f deployment/cluster/namespace.yaml
 kubectl apply -f deployment/kcm/repository.yaml -f deployment/kcm/release.yaml
 kubectl apply -f deployment/kcm/management.yaml -f deployment/kcm/accessmanagement.yaml
 kubectl wait management/kcm --for=condition=Ready --timeout=900s
@@ -151,6 +151,9 @@ kubectl -n clusters get clusterdeployment
 kubectl -n clusters get secret remote-kubeconfig -o jsonpath='{.data.value}' | base64 -d > remote.kubeconfig
 ```
 
+Envoy Gateway is not a `MultiClusterService`: each example installs it from `spec.serviceSpec`, so copy that
+entry into any `ClusterDeployment` you write.
+
 The examples are generic. To give a cluster a role, set the labels of [Cluster roles](#cluster-roles) in
 `spec.config.clusterLabels` and the annotations below in `spec.config.clusterAnnotations`.
 
@@ -158,7 +161,8 @@ The examples are generic. To give a cluster a role, set the labels of [Cluster r
 > MaaS is disabled. To enable it, uncomment the provider in
 > [management.yaml](deployment/kcm/management.yaml) and the `maas` chain in
 > [accessmanagement.yaml](deployment/kcm/accessmanagement.yaml), then apply
-> `deployment/template/provider` and `deployment/template/cluster`.
+> `deployment/template/provider`, `deployment/template/cluster` and
+> [maas/userdata.yaml](deployment/cluster/maas/userdata.yaml).
 
 ### Cluster metadata
 
