@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -21,34 +23,72 @@ spec:
         name: gateway
         namespace: kube-system
         values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := $a.domain }}
           gateways:
             - name: default-gateway
               className: envoy
+              allowedListeners:
+                namespaces:
+                  from: Same
               listeners:
                 - name: http
                   port: 80
                   protocol: HTTP
-                  hostname: "*.{{ .Cluster.metadata.annotations.domain }}"
                   allowedRoutes:
                     namespaces:
                       from: All
                     kinds:
                       - kind: HTTPRoute
-                - name: https
-                  port: 443
-                  protocol: HTTPS
-                  hostname: "*.{{ .Cluster.metadata.annotations.domain }}"
-                  allowedRoutes:
-                    namespaces:
-                      from: All
-                    kinds:
-                      - kind: GRPCRoute
-                      - kind: HTTPRoute
-                  tls:
-                    mode: Terminate
-                    certificateRefs:
-                      - name: https-gw-cert
-                        issuer: ca-issuer
+          listenerSet:
+            gatewayRef:
+              name: default-gateway
+            listeners:
+              - name: udp
+                port: 80
+                protocol: UDP
+                allowedRoutes:
+                  namespaces:
+                    from: All
+                  kinds:
+                    - kind: UDPRoute
+              - name: tls
+                port: 443
+                protocol: TLS
+                allowedRoutes:
+                  namespaces:
+                    from: All
+                  kinds:
+                    - kind: TLSRoute
+                tls:
+                  mode: Passthrough
+              - name: https
+                port: 443
+                protocol: HTTPS
+                hostname: "*.{{ $domain }}"
+                allowedRoutes:
+                  namespaces:
+                    from: All
+                  kinds:
+                    - kind: GRPCRoute
+                    - kind: HTTPRoute
+                tls:
+                  mode: Terminate
+                  certificateRefs:
+                    - name: default-gw-cert
+                      issuer: ca-issuer
+          routes:
+            - name: https-redirect
+              kind: HTTPRoute
+              rules:
+                - filters:
+                    - type: RequestRedirect
+                      requestRedirect:
+                        scheme: https
+                        statusCode: 301
+              listeners:
+                - name: default-gateway
+                  sectionName: http
       - template: gateway-1-2-3
         name: kcm-http-route
         namespace: kcm-system
@@ -56,26 +96,19 @@ spec:
           - name: gateway
             namespace: kube-system
         values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := $a.domain }}
           gateways: []
           routes:
             - name: kcm
               kind: HTTPRoute
               hostnames:
-                - console.{{ .Cluster.metadata.annotations.domain }}
+                - console.{{ $domain }}
               rules:
-                - matches:
-                    - headers:
-                        - name: X-Forwarded-Proto
-                          value: http
-                  filters:
-                    - type: RequestRedirect
-                      requestRedirect:
-                        scheme: https
-                        statusCode: 301
                 - backendRefs:
-                  - name: kcm-k0rdent-ui
-                    namespace: kcm-system
-                    port: 3000
-              gateways:
-                - name: default-gateway
+                    - name: kcm-k0rdent-ui
+                      port: 3000
+              listeners:
+                - name: default-gateway-listeners
+                  kind: ListenerSet
                   namespace: kube-system

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -18,24 +20,10 @@ spec:
         name: envoy
         namespace: kube-system
         values: |
-          crds:
-            standard:
-              enabled: false
-            experimental:
-              enabled: false
           envoy:
-            enabled: true
-            crds:
-              envoyGateway:
-                enabled: true
-              gatewayAPI:
-                enabled: true
             proxies:
               - name: envoy-proxy
-                mergeGateways: true
-                ipFamily: IPv4
                 serviceType: NodePort
-                externalTrafficPolicy: Local
                 patch:
                   type: JSONMerge
                   value:
@@ -56,12 +44,18 @@ spec:
                     default: info
             classes:
               - name: envoy
-                description: "Default Envoy Gateway class"
                 parametersRef:
                   group: gateway.envoyproxy.io
                   kind: EnvoyProxy
                   name: envoy-proxy
                   namespace: kube-system
-            deployment:
+            config:
               envoyGateway:
-                resources: {}
+                gateway:
+                  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+                provider:
+                  type: Kubernetes
+                logging:
+                  level:
+                    default: info
+                extensionApis: {}
