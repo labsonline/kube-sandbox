@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Runs on a `cruiser`-type cluster or on `harbor`; SSO secrets and S3 passwords come from Vault.
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,16 +11,660 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      multi-cluster-service: codecloud
-  dependsOn: []
+      app.kubernetes.io/codecloud: enabled
+  dependsOn:
+    - core
+    - gateway
   serviceSpec:
     priority: 100
-    services: []
-      # TODO: coder
-      # - template: coder-2-35-2
-      #   name: coder
-      #   namespace: cicd
-      #   dependsOn: []
-      #   values: ""
-      # TODO: gitea
-      # TODO: sonarqube
+    services:
+      - template: coder-2-40-0
+        name: coder
+        namespace: cicd
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $realm := index $a "keycloak-realm" | default "kubebox" }}
+          {{- $iam := index $a "iam-url" | default (printf "https://iam.%s" $domain) }}
+          coder:
+            coder:
+              service:
+                type: ClusterIP
+              httproute:
+                enable: true
+                host: coder.{{ $domain }}
+                parentRefs:
+                  - kind: ListenerSet
+                    name: default-gateway-listeners
+                    namespace: kube-system
+              certs:
+                secrets:
+                  - name: ca-issuer
+                    key: ca.crt
+              env:
+                - name: CODER_ACCESS_URL
+                  value: https://coder.{{ $domain }}
+                - name: CODER_PG_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: coder-postgres-pguser-coder-postgres
+                      key: password
+                - name: CODER_PG_CONNECTION_URL
+                  value: postgres://coder-postgres:$(CODER_PG_PASSWORD)@coder-postgres-primary.cicd.svc.cluster.local:5432/coder-postgres?sslmode=require&search_path=coder-postgres
+                - name: CODER_OIDC_ISSUER_URL
+                  value: {{ $iam }}/realms/{{ $realm }}
+                - name: CODER_OIDC_CLIENT_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: coder-oidc-credential
+                      key: key
+                - name: CODER_OIDC_CLIENT_SECRET
+                  valueFrom:
+                    secretKeyRef:
+                      name: coder-oidc-credential
+                      key: secret
+                - name: CODER_OIDC_SIGN_IN_TEXT
+                  value: Sign in with Keycloak
+                - name: CODER_OIDC_USERNAME_FIELD
+                  value: preferred_username
+                - name: CODER_OIDC_USER_ROLE_FIELD
+                  value: groups
+                - name: CODER_OIDC_USER_ROLE_MAPPING
+                  value: '{"admins":["owner"],"coder-admins":["owner"]}'
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: coder-oidc-credential
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      data:
+                        key: coder
+                        secret: "{{`{{ .clientSecret }}`}}"
+                  data:
+                    - secretKey: clientSecret
+                      remoteRef:
+                        key: oidc/coder
+                        property: client-secret
+          data:
+            postgres:
+              enabled: true
+              instances:
+                - name: coderdb
+                  replicas: 1
+                  dataVolumeClaimSpec:
+                    accessModes:
+                      - ReadWriteOnce
+                    resources:
+                      requests:
+                        storage: 5Gi
+              proxy:
+                pgBouncer:
+                  replicas: 1
+              backups:
+                enabled: true
+      - template: gitea-12-7-0
+        name: gitea
+        namespace: cicd
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $publicDomain := index $a "public-domain" | default $domain }}
+          {{- $realm := index $a "keycloak-realm" | default "kubebox" }}
+          {{- $region := index $a "minio-site-region" | default "us-east-1" }}
+          {{- $iam := index $a "iam-url" | default (printf "https://iam.%s" $domain) }}
+          {{- $s3 := index $a "s3-url" | default (printf "https://s3.%s" $domain) }}
+          {{- $s3Host := trimPrefix "https://" $s3 }}
+          gitea:
+            nameOverride: server
+            fullnameOverride: gitea
+            replicaCount: 1
+            gatewayAPI:
+              enabled: true
+              core:
+                backendTLSPolicy:
+                  enabled: false
+                  validation:
+                    hostname: gitea-http
+                    caCertificateRefs:
+                      - name: gitea-ca
+                        group: ""
+                        kind: ConfigMap
+                httpRoute:
+                  enabled: true
+                  tls: true
+                  hostnames:
+                    - gitea.{{ $domain }}
+                  parentRefs:
+                    - kind: ListenerSet
+                      name: default-gateway-listeners
+                      namespace: kube-system
+                tcpRoute:
+                  enabled: false
+            postgresql:
+              enabled: false
+            postgresql-ha:
+              enabled: false
+            valkey:
+              enabled: false
+            valkey-cluster:
+              enabled: false
+            signing:
+              enabled: true
+              gpgHome: /data/git/.gnupg
+              existingSecret: gitea-signing-key
+            deployment:
+              env:
+                - name: GITEA_RUNNER_REGISTRATION_TOKEN
+                  valueFrom:
+                    secretKeyRef:
+                      name: gitea-runner-token
+                      key: token
+                - name: SSL_CERT_FILE
+                  value: /etc/gitea-ca/ca.crt
+            extraVolumes:
+              - name: ca-bundle
+                secret:
+                  secretName: ca-issuer
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+            extraContainerVolumeMounts:
+              - name: ca-bundle
+                mountPath: /etc/gitea-ca
+                readOnly: true
+            extraInitVolumeMounts:
+              - name: ca-bundle
+                mountPath: /etc/gitea-ca
+                readOnly: true
+            gitea:
+              admin:
+                existingSecret: gitea-admin-password
+                username: root
+                email: gitea@{{ $publicDomain }}
+                passwordMode: keepUpdated
+              oauth:
+                - name: keycloak
+                  provider: openidConnect
+                  existingSecret: gitea-oidc-credential
+                  autoDiscoverUrl: {{ $iam }}/realms/{{ $realm }}/.well-known/openid-configuration
+                  groupClaimName: groups
+                  adminGroup: gitea-admins
+              additionalConfigFromEnvs:
+                - name: GITEA__DATABASE__PASSWD
+                  valueFrom:
+                    secretKeyRef:
+                      name: gitea-postgres-pguser-gitea-postgres
+                      key: password
+                - name: GITEA__STORAGE__MINIO_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: gitea-minio-secret
+                      key: ACCESS_KEY
+                - name: GITEA__STORAGE__MINIO_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: gitea-minio-secret
+                      key: SECRET_KEY
+              config:
+                database:
+                  DB_TYPE: postgres
+                  HOST: gitea-postgres-primary.cicd.svc.cluster.local:5432
+                  NAME: gitea-postgres
+                  USER: gitea-postgres
+                  SCHEMA: gitea-postgres
+                  SSL_MODE: require
+                cache:
+                  ADAPTER: redis
+                  HOST: redis://giteacache-master.cicd.svc.cluster.local:6379/0?pool_size=100&idle_timeout=180s
+                session:
+                  PROVIDER: redis
+                  PROVIDER_CONFIG: redis://giteacache-master.cicd.svc.cluster.local:6379/0?pool_size=100&idle_timeout=180s
+                queue:
+                  TYPE: redis
+                  CONN_STR: redis://giteacache-master.cicd.svc.cluster.local:6379/0?pool_size=100&idle_timeout=180s
+                storage:
+                  STORAGE_TYPE: minio
+                  MINIO_ENDPOINT: {{ $s3Host }}
+                  MINIO_BUCKET: gitea
+                  MINIO_LOCATION: {{ $region }}
+                  MINIO_USE_SSL: true
+                  MINIO_BUCKET_LOOKUP: path
+                  SERVE_DIRECT: false
+                oauth2_client:
+                  ENABLE_AUTO_REGISTRATION: true
+                  USERNAME: preferred_username
+                  ACCOUNT_LINKING: auto
+                service:
+                  DISABLE_REGISTRATION: false
+                  ALLOW_ONLY_EXTERNAL_REGISTRATION: true
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: gitea-admin-password
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  target:
+                    creationPolicy: Orphan
+                    immutable: true
+                    template:
+                      data:
+                        username: root
+                        password: "{{`{{ .password }}`}}"
+                  dataFrom:
+                    - sourceRef:
+                        generatorRef:
+                          apiVersion: generators.external-secrets.io/v1alpha1
+                          kind: ClusterGenerator
+                          name: password-generator
+              - kind: ExternalSecret
+                name: gitea-signing-key
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                  data:
+                    - secretKey: privateKey
+                      remoteRef:
+                        key: gitea/gpg
+                        property: key
+              - kind: ExternalSecret
+                name: gitea-runner-token
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshPolicy: CreatedOnce
+                  target:
+                    creationPolicy: Orphan
+                    immutable: true
+                    template:
+                      data:
+                        token: "{{`{{ .uuid }}`}}"
+                  dataFrom:
+                    - sourceRef:
+                        generatorRef:
+                          apiVersion: generators.external-secrets.io/v1alpha1
+                          kind: ClusterGenerator
+                          name: uuid-generator
+              - kind: ExternalSecret
+                name: gitea-oidc-credential
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      data:
+                        key: gitea
+                        secret: "{{`{{ .clientSecret }}`}}"
+                  data:
+                    - secretKey: clientSecret
+                      remoteRef:
+                        key: oidc/gitea
+                        property: client-secret
+              - name: gitea-minio-secret
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      data:
+                        ACCESS_KEY: gitea
+                        SECRET_KEY: '{{`{{ .PASSWORD }}`}}'
+                  data:
+                    - secretKey: PASSWORD
+                      remoteRef:
+                        key: s3/gitea
+                        property: password
+                kind: ExternalSecret
+          data:
+            enabled: true
+            postgres:
+              enabled: true
+              instances:
+                - name: giteadb
+                  replicas: 1
+                  dataVolumeClaimSpec:
+                    accessModes:
+                      - ReadWriteOnce
+                    resources:
+                      requests:
+                        storage: 5Gi
+              proxy:
+                pgBouncer:
+                  replicas: 1
+              backups:
+                enabled: true
+            redisreplication:
+              enabled: true
+              redisReplication:
+                name: giteacache
+                clusterSize: 1
+              storageSpec:
+                volumeClaimTemplate:
+                  spec:
+                    storageClassName: openebs-hostpath
+                    accessModes:
+                      - ReadWriteOnce
+                    resources:
+                      requests:
+                        storage: 1Gi
+      - template: gitea-12-7-0
+        name: gitea-runner
+        namespace: cicd
+        dependsOn:
+          - name: gitea
+            namespace: cicd
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          gitea:
+            enabled: false
+          runner:
+            enabled: true
+            giteaRootURL: https://gitea.{{ $domain }}
+            existingSecret: gitea-runner-token
+            existingSecretKey: token
+            statefulset:
+              replicas: 1
+              persistence:
+                size: 5Gi
+              extraVolumes:
+                - name: ca-bundle
+                  secret:
+                    secretName: ca-issuer
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+              dind:
+                extraVolumeMounts:
+                  - name: ca-bundle
+                    mountPath: /etc/gitea-ca
+                    readOnly: true
+              runner:
+                extraVolumeMounts:
+                  - name: ca-bundle
+                    mountPath: /etc/gitea-ca
+                    readOnly: true
+                config: |
+                  log:
+                    level: debug
+                  cache:
+                    enabled: false
+                  container:
+                    require_docker: true
+                    docker_timeout: 300s
+                    # Job containers trust the private CA for Gitea (git checkout, Go, Node and OpenSSL
+                    # clients). Other tooling (Python `requests`, Java) needs its own setting in the job.
+                    options: >-
+                      -v /etc/gitea-ca:/etc/gitea-ca:ro
+                      -e GIT_SSL_CAINFO=/etc/gitea-ca/ca.crt
+                      -e SSL_CERT_FILE=/etc/gitea-ca/ca.crt
+                      -e NODE_EXTRA_CA_CERTS=/etc/gitea-ca/ca.crt
+                    valid_volumes:
+                      - /etc/gitea-ca
+                extraEnvs:
+                  - name: SSL_CERT_FILE
+                    value: /etc/gitea-ca/ca.crt
+                  - name: GITEA_RUNNER_NAME
+                    valueFrom:
+                      fieldRef:
+                        fieldPath: metadata.name
+      - template: sonarqube-2026-5-1008
+        name: sonarqube
+        namespace: cicd
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $realm := index $a "keycloak-realm" | default "kubebox" }}
+          {{- $region := index $a "minio-site-region" | default "us-east-1" }}
+          {{- $iam := index $a "iam-url" | default (printf "https://iam.%s" $domain) }}
+          {{- $s3 := index $a "s3-url" | default (printf "https://s3.%s" $domain) }}
+          sonarqube:
+            fullnameOverride: sonarqube
+            edition: enterprise
+            replicaCount: 1
+            initSysctl:
+              enabled: false
+            initFs:
+              enabled: false
+            caCerts:
+              enabled: true
+              secret: ca-issuer
+            monitoringPasscodeSecretName: sonarqube-monitoring
+            monitoringPasscodeSecretKey: passcode
+            httproute:
+              enabled: false
+            jdbcOverwrite:
+              enabled: true
+              jdbcUrl: jdbc:postgresql://sonarqube-postgres-primary.cicd.svc.cluster.local:5432/sonarqube-postgres?currentSchema=sonarqube-postgres&sslmode=require
+              jdbcUsername: sonarqube-postgres
+              jdbcSecretName: sonarqube-postgres-pguser-sonarqube-postgres
+              jdbcSecretPasswordKey: password
+            sonarSecretProperties: sonarqube-saml
+            extraConfig:
+              secrets:
+                - sonarqube-agentic-storage
+            sonarProperties:
+              sonar.core.serverBaseURL: https://sonarqube.{{ $domain }}
+              sonar.auth.saml.enabled: "true"
+              sonar.auth.saml.applicationId: sonarqube
+              sonar.auth.saml.providerName: Keycloak
+              sonar.auth.saml.providerId: {{ $iam }}/realms/{{ $realm }}
+              sonar.auth.saml.loginUrl: {{ $iam }}/realms/{{ $realm }}/protocol/saml
+              sonar.auth.saml.user.login: username
+              sonar.auth.saml.user.name: name
+              sonar.auth.saml.user.email: email
+              sonar.auth.saml.group.name: groups
+              sonar.agentic.storage.type: S3
+              sonar.agentic.storage.bucket: sonarqube
+              sonar.agentic.storage.region: {{ $region }}
+              sonar.agentic.storage.endpoint: {{ $s3 }}
+              sonar.agentic.storage.path-style-access: "true"
+              sonar.agentic.storage.access-key: ""
+              sonar.agentic.storage.secret-key: ""
+              sonar.agentic.orchestrator.storage.type: S3
+              sonar.agentic.orchestrator.storage.bucket: sonarqube
+              sonar.agentic.orchestrator.storage.region: {{ $region }}
+              sonar.agentic.orchestrator.storage.endpoint: {{ $s3 }}
+              sonar.agentic.orchestrator.storage.path-style-access: "true"
+              sonar.agentic.orchestrator.storage.key-prefix: jobs/
+              sonar.agentic.orchestrator.storage.access-key: ""
+              sonar.agentic.orchestrator.storage.secret-key: ""
+            agenticSigningSecret:
+              existingSecret: sonarqube-agentic-instance
+              key: instance-secret
+            mcp:
+              enabled: true
+            vortexAnalysis:
+              enabled: true
+              storage:
+                type: S3
+                bucket: sonarqube
+                region: {{ $region }}
+                endpoint: {{ $s3 }}
+                pathStyleAccess: true
+                existingSecret: sonarqube-agentic-storage
+              env:
+                - name: SSL_CERT_FILE
+                  value: /etc/sonarqube-ca/ca.crt
+              extraVolumes:
+                - name: ca-bundle
+                  secret:
+                    secretName: ca-issuer
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+              extraVolumeMounts:
+                - name: ca-bundle
+                  mountPath: /etc/sonarqube-ca
+                  readOnly: true
+            agentOrchestrator:
+              enabled: true
+              scheduler:
+                enabled: true
+              storage:
+                type: S3
+                bucket: sonarqube
+                region: {{ $region }}
+                endpoint: {{ $s3 }}
+                pathStyle: true
+                existingSecret: sonarqube-agentic-storage
+              env:
+                - name: SSL_CERT_FILE
+                  value: /etc/sonarqube-ca/ca.crt
+              extraVolumes:
+                - name: ca-bundle
+                  secret:
+                    secretName: ca-issuer
+                    items:
+                      - key: ca.crt
+                        path: ca.crt
+              extraVolumeMounts:
+                - name: ca-bundle
+                  mountPath: /etc/sonarqube-ca
+                  readOnly: true
+            hunterAgent:
+              enabled: true
+            gvisor:
+              enabled: false
+            remediationAgent:
+              enabled: false
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: sonarqube-monitoring
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshPolicy: CreatedOnce
+                  target:
+                    creationPolicy: Orphan
+                    immutable: true
+                    template:
+                      data:
+                        passcode: "{{`{{ .password }}`}}"
+                  dataFrom:
+                    - sourceRef:
+                        generatorRef:
+                          apiVersion: generators.external-secrets.io/v1alpha1
+                          kind: ClusterGenerator
+                          name: password-generator
+              - kind: ExternalSecret
+                name: sonarqube-agentic-instance
+                hook: pre-install,pre-upgrade
+                hookWeight: -10
+                externalSecretSpec:
+                  refreshPolicy: CreatedOnce
+                  target:
+                    creationPolicy: Orphan
+                    immutable: true
+                    template:
+                      data:
+                        instance-secret: "{{`{{ .uuid }}`}}"
+                  dataFrom:
+                    - sourceRef:
+                        generatorRef:
+                          apiVersion: generators.external-secrets.io/v1alpha1
+                          kind: ClusterGenerator
+                          name: uuid-generator
+              - kind: ExternalSecret
+                name: sonarqube-saml
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      data:
+                        secret.properties: "sonar.auth.saml.certificate.secured={{`{{ .certificate }}`}}"
+                  data:
+                    - secretKey: certificate
+                      remoteRef:
+                        key: sonarqube/saml
+                        property: certificate
+              - name: sonarqube-agentic-storage
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      data:
+                        SONAR_AGENTIC_STORAGE_ACCESS_KEY: sonarqube
+                        SONAR_AGENTIC_STORAGE_SECRET_KEY: '{{`{{ .PASSWORD }}`}}'
+                        SONAR_AGENTIC_ORCHESTRATOR_STORAGE_ACCESS_KEY: sonarqube
+                        SONAR_AGENTIC_ORCHESTRATOR_STORAGE_SECRET_KEY: '{{`{{ .PASSWORD }}`}}'
+                        AGENTIC_STORAGE_ACCESS_KEY: sonarqube
+                        AGENTIC_STORAGE_SECRET_KEY: '{{`{{ .PASSWORD }}`}}'
+                  data:
+                    - secretKey: PASSWORD
+                      remoteRef:
+                        key: s3/sonarqube
+                        property: password
+                kind: ExternalSecret
+          data:
+            postgres:
+              enabled: true
+              instances:
+                - name: sonarqubedb
+                  replicas: 1
+                  dataVolumeClaimSpec:
+                    accessModes:
+                      - ReadWriteOnce
+                    resources:
+                      requests:
+                        storage: 5Gi
+              proxy:
+                pgBouncer:
+                  replicas: 1
+              backups:
+                enabled: true
+      - template: gateway-1-2-3
+        name: sonarqube-http-route
+        namespace: cicd
+        dependsOn:
+          - name: sonarqube
+            namespace: cicd
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          gateways: []
+          routes:
+            - name: sonarqube
+              kind: HTTPRoute
+              hostnames:
+                - sonarqube.{{ $domain }}
+              rules:
+                - backendRefs:
+                    - kind: Service
+                      name: sonarqube
+                      port: 9000
+              listeners:
+                - name: default-gateway-listeners
+                  namespace: kube-system
+                  kind: ListenerSet

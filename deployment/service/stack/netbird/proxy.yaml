@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,14 +9,25 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      multi-cluster-service: netbird
-  dependsOn: []
+      app.kubernetes.io/netbird-proxy: enabled
+  dependsOn:
+    - netbird
   serviceSpec:
     priority: 100
-    services: []
-      # TODO: netbird
-      # - template: netbird-0.8.0
-      #   name: coder
-      #   namespace: netbird-system
-      #   dependsOn: []
-      #   values: ""
+    services:
+      - template: netbird-0-9-0
+        name: netbird-cluster-proxy
+        namespace: netbird-system
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $netbirdCluster := index $a "netbird-cluster-name" | default .Cluster.metadata.name }}
+          cluster:
+            enabled: true
+            name: {{ $netbirdCluster }}
+            group:
+              create: false
+              name: kubernetes
+            rbac:
+              admins:
+                groups:
+                  - device

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,9 +9,112 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      multi-cluster-service: cruiser
-  dependsOn: []
+      app.kubernetes.io/cruiser: enabled
+  dependsOn:
+    - core
   serviceSpec:
     priority: 100
-    services: []
-      # TODO: temporalcontroller
+    services:
+      - template: temporal-1-8-0
+        name: temporal-worker-operator
+        namespace: operators
+        values: |
+          crd:
+            enabled: true
+          operator:
+            enabled: true
+      - template: temporal-1-8-0
+        name: temporal-worker-connection
+        namespace: temporal
+        dependsOn:
+          - name: temporal-worker-operator
+            namespace: operators
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $temporalHost := index $a "temporal-grpc-host" | default (printf "temporal-grpc.%s" $domain) }}
+          worker:
+            connection:
+              enabled: true
+              name: temporal
+              spec:
+                hostPort: {{ $temporalHost }}:443
+                mutualTLSSecretRef:
+                  name: temporal-worker-client-tls-shared
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: temporal-worker-client-tls-shared
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      type: kubernetes.io/tls
+                  dataFrom:
+                    - extract:
+                        key: temporal/certs/worker-client
+      # Sample worker (opt-in).
+      # - template: temporal-1-8-0
+      #   name: temporal-worker
+      #   namespace: default
+      #   dependsOn:
+      #     - name: temporal-worker-connection
+      #       namespace: temporal
+      #   values: |
+      #     secret:
+      #       enabled: true
+      #       externalSecrets:
+      #         - kind: ExternalSecret
+      #           name: temporal-worker-client-tls-shared
+      #           hook: pre-install,pre-upgrade
+      #           externalSecretSpec:
+      #             refreshInterval: 1h
+      #             secretStoreRef:
+      #               name: external-secrets-store-vault
+      #               kind: ClusterSecretStore
+      #             target:
+      #               creationPolicy: Owner
+      #               template:
+      #                 type: kubernetes.io/tls
+      #             dataFrom:
+      #               - extract:
+      #                   key: temporal/certs/worker-client
+      #     worker:
+      #       deployments:
+      #         - name: hello-world
+      #           spec:
+      #             deployment:
+      #               replicas: 1
+      #               template:
+      #                 spec:
+      #                   containers:
+      #                     - name: worker
+      #                       image: hello-world:v0.1.0
+      #                       env:
+      #                         - name: TEMPORAL_TLS_SERVER_CA_CERT_PATH
+      #                           value: /etc/temporal/tls/ca.crt
+      #             workerOptions:
+      #               temporalNamespace: sandbox
+      #               connectionRef:
+      #                 objectRef:
+      #                   apiGroup: temporal.io
+      #                   kind: ClusterConnection
+      #                   name: temporal
+      #             rollout:
+      #               strategy: Progressive
+      #               gate:
+      #                 workflowType: HelloWorld
+      #               steps:
+      #                 - rampPercentage: 1
+      #                   pauseDuration: 30s
+      #                 - rampPercentage: 10
+      #                   pauseDuration: 1m
+      #             sunset:
+      #               scaledownDelay: 1h
+      #               deleteDelay: 24h
