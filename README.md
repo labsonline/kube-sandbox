@@ -1,231 +1,381 @@
-# K0rdent Sandbox
+# kubebox
 
-This repository is a sandbox for day-2 operations with KCM (k0rdent-enterprise): installing provider, service, and cluster templates, configuring management services, and deploying MaaS-based child clusters on an existing management cluster.
+kubebox is a template (a treasure map) for multi-cluster Kubernetes with KCM (k0rdent-enterprise 1.4.1): one
+management cluster that delivers templates and services, and separate child clusters that each play a role.
+The service values follow the samples of [anselmes/charts](https://github.com/anselmes/charts/tree/main/hack/samples).
 
-## Table of Contents
+## Table of contents
 
-- [Overview](#overview)
+- [Features](#features)
 - [Prerequisites](#prerequisites)
-- [Setup Instructions](#setup-instructions)
-  - [1. Install KCM](#1-install-kcm)
-  - [2. Register the Helm Repository](#2-register-the-helm-repository)
-  - [3. Install the Provider Template](#3-install-the-provider-template)
-  - [4. Install the Service Templates](#4-install-the-service-templates)
-  - [5. Install the Cluster Templates](#5-install-the-cluster-templates)
-  - [6. Create the Vault Credential Secret](#6-create-the-vault-credential-secret)
-  - [7. Configure Management](#7-configure-management)
-  - [8. Deploy Cluster Services](#8-deploy-cluster-services)
-  - [9. Deploy Child Clusters](#9-deploy-child-clusters)
-- [Cleanup](#cleanup)
-- [Troubleshooting](#troubleshooting)
-- [Additional Documentation](#additional-documentation)
+- [Installation](#installation)
+- [Usage](#usage)
+- [Development](#development)
 - [License](#license)
 
----
+## Features
 
-## Overview
+### Cluster roles
 
-This guide walks through setting up KCM on a management cluster and deploying child clusters with the Cluster API MaaS provider. It installs the k0rdent-enterprise Helm chart, registers an OCI Helm repository for template charts, installs provider/service/cluster templates, wires up management services (CA issuer, external-dns, external-secrets, Gateway API with Envoy, and Vault), and finally deploys MaaS child clusters with either a standalone control plane (`mscp`) or a hosted control plane (`mhcp`).
+Every cluster in the table is a separate cluster. A service reaches a child cluster when the cluster carries the
+matching label, `app.kubernetes.io/<name>: enabled`. The `core` services reach every child cluster.
 
-Bringing up the management cluster itself is out of scope for this repository — it is covered in the devbox repository. The instructions below assume you already have a running cluster and a kubeconfig pointing at it.
+| Cluster   | Runs on                     | Purpose                    | Labels                                                                                                |
+| --------- | --------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------- |
+| kcm       | existing cluster            | Management only            | none                                                                                                  |
+| harbor    | bare metal or KubeVirt VM   | Shared services            | `ca-issuer`, `gateway`, `harbor`, `registry`, `temporal`; optional `minio`, `clickstack`, `codecloud` |
+| carrier   | bare metal with KubeVirt    | Hypervisor, object storage | `ca-issuer`, `gateway`, `secret`, `minio`, `carrier`                                                  |
+| cruiser   | KubeVirt VM                 | Workloads                  | `secret`, `cruiser`                                                                                   |
+| codecloud | a cruiser cluster or harbor | Development platform       | `ca-issuer`, `gateway`, `secret`, `codecloud` (on harbor: only `codecloud`)                           |
 
----
+`dns`, `monitoring`, `netbird`, `netbird-peer`, `netbird-proxy` and `cloudflare` are opt-in on any cluster.
+
+> [!IMPORTANT]
+> Do not label harbor with `secret`. The `harbor` services already create the `external-secrets-store-vault`
+> store that the `secret` label creates for other clusters.
+
+### Services
+
+| Label           | Manifest                                                                    | Delivers                                                                                 |
+| --------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| (all)           | [core.yaml](deployment/service/core.yaml)                                   | Envoy Gateway, cert-manager, trust-manager, External Secrets, generators, data operators |
+| `ca-issuer`     | [profile/issuer.yaml](deployment/service/profile/issuer.yaml)               | Cluster CA and trust bundle                                                              |
+| `gateway`       | [profile/gateway.yaml](deployment/service/profile/gateway.yaml)             | `default-gateway`, listeners, HTTPS redirect                                             |
+| `dns`           | [profile/dns.yaml](deployment/service/profile/dns.yaml)                     | external-dns with RFC 2136                                                               |
+| `secret`        | [profile/secret.yaml](deployment/service/profile/secret.yaml)               | Vault `ClusterSecretStore` with AppRole                                                  |
+| `monitoring`    | [profile/monitoring.yaml](deployment/service/profile/monitoring.yaml)       | Node and cluster telemetry agents                                                        |
+| `minio`         | [profile/minio.yaml](deployment/service/profile/minio.yaml)                 | MinIO AIStor, KES, buckets and users                                                     |
+| `registry`      | [profile/registry.yaml](deployment/service/profile/registry.yaml)           | MSR container registry                                                                   |
+| `temporal`      | [profile/temporal.yaml](deployment/service/profile/temporal.yaml)           | Temporal server and Web UI                                                               |
+| `harbor`        | [stack/harbor.yaml](deployment/service/stack/harbor.yaml)                   | Keycloak, SSO clients, Vault (OpenBao), NetBox                                           |
+| `codecloud`     | [stack/codecloud.yaml](deployment/service/stack/codecloud.yaml)             | Coder, Gitea and runner, SonarQube                                                       |
+| `clickstack`    | [stack/clickstack.yaml](deployment/service/stack/clickstack.yaml)           | ClickHouse operator and ClickStack                                                       |
+| `carrier`       | [stack/carrier.yaml](deployment/service/stack/carrier.yaml)                 | KubeVirt and the Temporal proxy; test VM commented out                                   |
+| `cruiser`       | [stack/cruiser.yaml](deployment/service/stack/cruiser.yaml)                 | Temporal worker operator and connection; sample worker commented out                     |
+| `netbird`       | [stack/netbird/netbird.yaml](deployment/service/stack/netbird/netbird.yaml) | NetBird operator                                                                         |
+| `netbird-peer`  | [stack/netbird/peer.yaml](deployment/service/stack/netbird/peer.yaml)       | NetBird routing peer                                                                     |
+| `netbird-proxy` | [stack/netbird/proxy.yaml](deployment/service/stack/netbird/proxy.yaml)     | NetBird cluster proxy                                                                    |
+| `cloudflare`    | [stack/cloudflare.yaml](deployment/service/stack/cloudflare.yaml)           | Cloudflare tunnel gateway `public-gateway`, ACME issuer, DNS                             |
+
+The management cluster has its own set in [deployment/kcm/mgmt](deployment/kcm/mgmt).
 
 ## Prerequisites
 
-Before starting, ensure you have the following:
+- A management cluster (Kubernetes 1.32 or later) with admin access, built outside this repository. Its API
+  server must allow NodePorts 80 and 443 (`--service-node-port-range=1-32767`).
+- [kubectl](https://kubernetes.io/docs/tasks/tools/), [Helm](https://helm.sh/), `make`, `envsubst` and the
+  [OpenBao CLI](https://openbao.org/docs/install/) (`bao`). [kind](https://kind.sigs.k8s.io/) for the adopted example.
+- Network access to `registry.mirantis.com` and `ghcr.io`.
+- A DNS domain. A child cluster serves `<service>.<cluster name>.<domain>`; kcm serves `console.<domain>`.
+- For `harbor`: a NetHSM 5.0 or later holding the RSA key `bao-root-rsa`, labelled `bao-root-rsa`.
+- For `minio`: an AIStor license.
+- For `carrier`: hardware virtualization, and a LoadBalancer implementation for KubeVirt control planes.
 
-- A running Kubernetes management cluster and a kubeconfig with admin access
-- [kubectl](https://kubernetes.io/docs/tasks/tools/)
-- [Helm](https://helm.sh/)
-- Network access to `registry.mirantis.com` and `ghcr.io` for pulling OCI charts
-- A reachable [MaaS](https://maas.io/) environment with credentials for provisioning machines
-- A Vault AppRole secret ID for the external-secrets integration
+## Installation
 
-> [!NOTE]
-> Several manifests contain environment-specific values (MaaS endpoint, control plane endpoint IP, DNS domain). Review and replace them with values for your environment before applying, as called out in the steps below.
-
----
-
-## Setup Instructions
-
-### 1. Install KCM
-
-Install the k0rdent-enterprise chart into the `kcm-system` namespace:
-
-```shell
-helm install kcm \
-  oci://registry.mirantis.com/k0rdent-enterprise/charts/k0rdent-enterprise \
-  --version 1.4.0 \
-  --namespace kcm-system \
-  --create-namespace
-```
-
-### 2. Register the Helm Repository
-
-Register the OCI Helm repository that serves the template charts used in the following steps:
-
-```shell
-kubectl apply -f deployment/repo.yaml
-```
-
-### 3. Install the Provider Template
-
-Install the Cluster API MaaS provider template:
-
-```shell
-kubectl apply -f deployment/template/provider
-```
-
-### 4. Install the Service Templates
-
-Service template charts are delivered through [kgst](https://github.com/labsonline) (k0rdent guided service templates). Install the CNI, CSI, and core service charts:
-
-```shell
-# cni template
-helm upgrade --install --namespace kcm-system cni-1-0-7 oci://ghcr.io/labsonline/charts/kgst --set kgst.chart=cni:1.0.7
-
-# csi template
-helm upgrade --install --namespace kcm-system csi-1-0-7 oci://ghcr.io/labsonline/charts/kgst --set kgst.chart=csi:1.0.7
-
-# core templates
-helm upgrade --install --namespace kcm-system ca-1-0-4 oci://ghcr.io/labsonline/charts/kgst --set kgst.chart=ca:1.0.4
-helm upgrade --install --namespace kcm-system edns-1-19-0 oci://ghcr.io/labsonline/charts/kgst --set kgst.chart=edns:1.19.0
-helm upgrade --install --namespace kcm-system eso-2-5-0 oci://ghcr.io/labsonline/charts/kgst --set kgst.chart=eso:2.5.0
-helm upgrade --install --namespace kcm-system gateway-1-0-3 oci://ghcr.io/labsonline/charts/kgst --set kgst.chart=gateway:1.0.3
-helm upgrade --install --namespace kcm-system gwapi-1-0-3 oci://ghcr.io/labsonline/charts/kgst --set kgst.chart=gwapi:1.0.3
-```
-
-Then apply the service template chains that group these templates for delivery to child clusters:
-
-```shell
-kubectl apply -f deployment/template/service
-```
-
-### 5. Install the Cluster Templates
-
-Install the MaaS cluster templates (hosted control plane, standalone control plane) and the cluster template chain:
-
-```shell
-kubectl apply -f deployment/template/cluster/mhcp.yaml
-kubectl apply -f deployment/template/cluster/mscp.yaml
-kubectl apply -f deployment/template/cluster/maas.yaml
-```
-
-### 6. Create the Vault Credential Secret
-
-The external-secrets management service authenticates to Vault with an AppRole secret ID. Copy [example.env](example.env) to `.env`, set `VAULT_KCM_SECRET_ID` to your Vault AppRole secret ID, then create the secret:
+Copy [example.env](example.env) to `.env`, fill it in and load it. `.env` is ignored by git.
 
 ```shell
 cp example.env .env
 source .env
-
-kubectl create namespace sre
-kubectl -n sre create secret generic external-secrets-vault-credential --from-literal secret-id=$VAULT_KCM_SECRET_ID
 ```
 
-### 7. Configure Management
-
-Apply the management services (CA issuer, external-dns, external-secrets, Envoy, Gateway, Vault), the `Management` object, and the `AccessManagement` rules:
+### 1. Install KCM
 
 ```shell
-kubectl apply -f deployment/mgmt
-kubectl apply -f deployment/mgmt.yaml
-kubectl apply -f deployment/access.yaml
+helm install kcm oci://registry.mirantis.com/k0rdent-enterprise/charts/k0rdent-enterprise \
+  --version 1.4.1 --namespace kcm-system --create-namespace \
+  --values deployment/kcm/values.yaml
+
+kubectl apply -f deployment/cluster/namespace.yaml -f deployment/cluster/userdata.yaml
+kubectl apply -f deployment/kcm/repository.yaml -f deployment/kcm/release.yaml
+kubectl apply -f deployment/kcm/management.yaml -f deployment/kcm/accessmanagement.yaml
+kubectl wait management/kcm --for=condition=Ready --timeout=900s
 ```
 
-> [!IMPORTANT]
-> [deployment/mgmt.yaml](deployment/mgmt.yaml) sets `MAAS_ENDPOINT` for the MaaS provider. Replace it with the URL of your MaaS environment before applying.
+The KCM UI stays pending until step 3 creates its password.
 
-### 8. Deploy Cluster Services
+### 2. Install the templates
 
-Apply the `MultiClusterService` resources that deliver core services, DNS, gateway, issuer, and secret management to matching child clusters:
+`make templates` installs a `ServiceTemplate` through [kgst](https://github.com/labsonline) for every
+`chart:version` line of [config/service-templates.txt](config/service-templates.txt). Dots become dashes in
+template names (`gwapi:1.0.10` is `gwapi-1-0-10`). The chains control which templates the `clusters`
+namespace may use.
 
 ```shell
-kubectl apply -f deployment/service
+make templates
+kubectl apply -f deployment/template/service
+kubectl apply -f deployment/template/cluster/adopted.yaml \
+  -f deployment/template/cluster/kubevirt.yaml \
+  -f deployment/template/cluster/remote.yaml
+
+kubectl get servicetemplate,clustertemplate -n kcm-system
 ```
 
-### 9. Deploy Child Clusters
-
-Child cluster manifests target the `default` namespace, which must be labelled to opt in to root CA and cloud-init delivery:
+### 3. Configure the management cluster
 
 ```shell
-kubectl label namespace default rootca=enabled      # enable rootca for default namespace
-kubectl label namespace default cloudinit=enabled   # enable cloudinit for default namespace
+kubectl annotate sveltoscluster mgmt -n mgmt "domain=${DOMAIN}"
+kubectl apply -f deployment/kcm/mgmt
 ```
 
-Then deploy one or both of the MaaS child clusters:
+This creates the CA, the gateway, the console route, the UI password and monitoring. The CA is published to
+the `clusters` namespace as `root-ca`. [edns.yaml](deployment/kcm/mgmt/edns.yaml) is commented out; kcm does
+not depend on any Vault.
+
+### 4. Register the services
+
+Selectors decide what each cluster receives, so every `MultiClusterService` can be applied at once:
 
 ```shell
-kubectl apply -f deployment/cluster/mscp.yaml       # MaaS standalone control plane
-kubectl apply -f deployment/cluster/mhcp.yaml       # MaaS hosted control plane
+kubectl apply -R -f deployment/service
 ```
 
-> [!IMPORTANT]
-> Review [deployment/cluster/mscp.yaml](deployment/cluster/mscp.yaml) and [deployment/cluster/mhcp.yaml](deployment/cluster/mhcp.yaml) first: `controlPlaneEndpointIP`, the MaaS `dnsDomain`, and machine sizing are environment-specific and must match your MaaS setup.
+## Usage
 
----
+### Create a child cluster
 
-## Cleanup
+Every cluster object lives in the `clusters` namespace. Each manifest starts with the Secret to create first.
 
-Delete the child clusters first and wait for their machines to be released before removing anything else:
+| Manifest                                            | Template                        | Cluster                                   |
+| --------------------------------------------------- | ------------------------------- | ----------------------------------------- |
+| [adopted.yaml](deployment/cluster/adopted.yaml)     | `adopted-cluster-1-0-2`         | Existing cluster, for example kind        |
+| [remote.yaml](deployment/cluster/remote.yaml)       | `remote-cluster-1-0-30`         | Existing machines over SSH                |
+| [kubevirt.yaml](deployment/cluster/kubevirt.yaml)   | `kubevirt-standalone-cp-1-0-12` | A `cruiser` in VMs on `carrier`           |
+| [maas/mscp.yaml](deployment/cluster/maas/mscp.yaml) | `maas-standalone-cp-0-1-4`      | MaaS, standalone control plane (disabled) |
+| [maas/mhcp.yaml](deployment/cluster/maas/mhcp.yaml) | `maas-hosted-cp-0-1-4`          | MaaS, hosted control plane (disabled)     |
 
 ```shell
-kubectl delete -f deployment/cluster/mscp.yaml
-kubectl delete -f deployment/cluster/mhcp.yaml
-kubectl wait --for=delete clusterdeployment --all --namespace default --timeout=1800s
+envsubst < deployment/cluster/remote.yaml | kubectl apply -f -
+kubectl -n clusters get clusterdeployment
+kubectl -n clusters get secret remote-kubeconfig -o jsonpath='{.data.value}' | base64 -d > remote.kubeconfig
 ```
 
-Then remove the cluster services, management configuration, and templates:
+The examples are generic. To give a cluster a role, set the labels of [Cluster roles](#cluster-roles) in
+`spec.config.clusterLabels` and the annotations below in `spec.config.clusterAnnotations`.
+
+> [!NOTE]
+> MaaS is disabled. To enable it, uncomment the provider in
+> [management.yaml](deployment/kcm/management.yaml) and the `maas` chain in
+> [accessmanagement.yaml](deployment/kcm/accessmanagement.yaml), then apply
+> `deployment/template/provider` and `deployment/template/cluster`.
+
+### Cluster metadata
+
+Service values are Sveltos templates that read the annotations of the cluster. Annotations never hold secrets.
+
+| Annotation                                      | Set on                          | Default                                |
+| ----------------------------------------------- | ------------------------------- | -------------------------------------- |
+| `domain`                                        | every cluster                   | required                               |
+| `public-domain`                                 | `cloudflare`                    | `<name>.<domain>`                      |
+| `nameserver`                                    | `dns`                           | required                               |
+| `iam-url`                                       | consumers of Keycloak           | `https://iam.<own domain>`             |
+| `vault-url`                                     | every cluster except harbor     | in-cluster Vault; required by `secret` |
+| `vault-approle-id`                              | `secret`                        | required                               |
+| `s3-url`                                        | consumers of MinIO              | `https://s3.<own domain>`              |
+| `otlp-endpoint`                                 | `monitoring`                    | `otlp.<own domain>:443`                |
+| `temporal-grpc-host`                            | `carrier`, `cruiser`            | `temporal-grpc.<own domain>`           |
+| `minio-domain`                                  | harbor, for a remote MinIO      | own domain                             |
+| `codecloud-domain`                              | harbor, for a remote codecloud  | own domain                             |
+| `temporal-proxy-host`                           | harbor, for a remote proxy      | `temporal-proxy.<own domain>`          |
+| `peer-ca`                                       | callers of a private CA         | `"false"`                              |
+| `minio-kes-approle-id`                          | `minio` apart from harbor       | required there                         |
+| `minio-site-name`, `minio-site-region`          | `minio`                         | cluster name, `us-east-1`              |
+| `keycloak-realm`, `keycloak-realm-display-name` | harbor and consumers            | `kubebox`, `Kubebox`                   |
+| `cloudflare-account-id`, `cloudflare-tunnel-id` | `cloudflare`                    | required                               |
+| `cloudflare-zone`                               | `cloudflare`                    | `public-domain`                        |
+| `netbird-cluster-name`                          | `netbird-peer`, `netbird-proxy` | cluster name                           |
+
+With harbor at `harbor.example.org` and MinIO on `carrier`, harbor needs
+`s3-url: https://s3.carrier.example.org`, `minio-domain: carrier.example.org`,
+`temporal-proxy-host: temporal-proxy.carrier.example.org` and `peer-ca: "true"`. `carrier` needs `iam-url`,
+`vault-url`, `vault-approle-id`, `minio-kes-approle-id`, `temporal-grpc-host` and `peer-ca: "true"`.
+
+### Apply order
+
+`MultiClusterService.dependsOn` only orders releases on one cluster. Across clusters, releases retry until the
+data exists, so bring clusters up in this order:
+
+1. `harbor`: Keycloak, Vault and the SSO client secrets, then Temporal and its certificates.
+2. The Vault roles of [Prepare Vault](#prepare-vault).
+3. `carrier` with `minio`: buckets and users, whose passwords are pushed to Vault.
+4. Consumers: `registry`, `codecloud`, `cruiser`.
+
+| Credential                                         | Provider   | Consumers                                    |
+| -------------------------------------------------- | ---------- | -------------------------------------------- |
+| `secret/oidc/<app>` (SSO client secrets)           | `harbor`   | `minio`, `codecloud`, `registry`, `temporal` |
+| `secret/s3/<app>` (bucket user passwords)          | `minio`    | `registry`, `temporal`, `codecloud`          |
+| `secret/temporal/certs/<name>` (mTLS certificates) | `temporal` | `carrier`, `cruiser`                         |
+
+### Trust a private CA
+
+A cluster that calls another one over HTTPS or mTLS needs the other cluster's CA. Skip this with publicly
+trusted certificates. Export the CA of the server and create `peer-ca` on the caller (concatenate several
+certificates into one `ca.crt`), then set `peer-ca: "true"` on the caller.
 
 ```shell
-kubectl delete -f deployment/service
-kubectl delete -f deployment/access.yaml
-kubectl delete -f deployment/mgmt
-kubectl delete -f deployment/template/cluster/maas.yaml
-kubectl delete -f deployment/template/cluster/mscp.yaml
-kubectl delete -f deployment/template/cluster/mhcp.yaml
-kubectl delete -f deployment/template/service
-kubectl delete -f deployment/template/provider
-kubectl delete -f deployment/repo.yaml
-kubectl -n sre delete secret external-secrets-vault-credential
-kubectl delete namespace sre
+kubectl --kubeconfig harbor.kubeconfig -n cert-manager get secret ca-issuer-tls \
+  -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
+kubectl --kubeconfig carrier.kubeconfig -n cert-manager create secret generic peer-ca --from-file=ca.crt
 ```
 
-Finally, uninstall the Helm releases and remove local artifacts:
+### Prepare harbor
+
+Vault unseals with the NetHSM. Create its configuration and passphrase before the services reconcile. The
+namespace may not exist yet.
 
 ```shell
-helm --namespace kcm-system uninstall \
-  cni-1-0-7 csi-1-0-7 ca-1-0-4 edns-1-19-0 eso-2-5-0 gateway-1-0-3 gwapi-1-0-3
-helm --namespace kcm-system uninstall kcm
+cat > p11nethsm.conf <<EOF
+slots:
+  - label: NetHSM
+    description: NetHSM
+    operator:
+      username: "<operator user>"
+    instances:
+      - url: "https://<nethsm host:port>/api/v1"
+EOF
 
-rm -f .env kubeconfig.*.yaml
+kubectl create namespace ucp
+kubectl -n ucp create configmap p11nethsm --from-file=p11nethsm.conf
+read -rs NETHSM_PASSPHRASE
+kubectl -n ucp create secret generic nethsm-operator --from-literal=passphrase="${NETHSM_PASSPHRASE}"
+rm p11nethsm.conf
 ```
+
+Passwords are generated in the cluster:
+
+```shell
+kubectl -n ucp get secret vault-initial-admin-password -o jsonpath='{.data.password}' | base64 -d
+kubectl -n iam get secret keycloak-admin-password -o jsonpath='{.data.password}' | base64 -d
+```
+
+MinIO reads its policies from a `policy` claim that the `KeycloakOIDCClient` resource cannot declare. Add the
+mapper once by hand: see "MinIO policy mapping" in the
+[samples README](https://github.com/anselmes/charts/blob/main/hack/samples/README.md).
+
+### Prepare Vault
+
+```shell
+export BAO_ADDR="https://vault.harbor.${DOMAIN}"
+export BAO_CACERT=ca.crt # harbor's CA, see "Trust a private CA"
+bao login -method=userpass username=admin
+```
+
+Other clusters log in with the `external-secrets` AppRole. Put its role ID in `vault-approle-id`, and its
+secret ID in a Secret on each cluster labelled `secret`:
+
+```shell
+bao read auth/approle/role/external-secrets/role-id
+bao write -f -field=secret_id auth/approle/role/external-secrets/secret-id
+
+kubectl --kubeconfig cruiser.kubeconfig create namespace sre
+kubectl --kubeconfig cruiser.kubeconfig -n sre create secret generic external-secrets-vault-credential \
+  --from-literal=secret-id="${VAULT_KCM_SECRET_ID}"
+```
+
+KES, which encrypts MinIO, needs its own policy:
+
+```shell
+bao policy write minio-kes - <<EOF
+path "secret/data/minio/kes/*" { capabilities = ["create","read","update","delete","list"] }
+path "secret/metadata/minio/kes/*" { capabilities = ["create","read","update","delete","list"] }
+EOF
+```
+
+With MinIO on harbor, bind the policy to the KES service account:
+
+```shell
+bao write auth/kubernetes/role/minio-kes bound_service_account_names=minio-sa \
+  bound_service_account_namespaces=minio policies=minio-kes ttl=1h
+```
+
+With MinIO on another cluster, use an AppRole, put its role ID in `minio-kes-approle-id` and create the Secret:
+
+```shell
+bao write auth/approle/role/minio-kes token_policies=minio-kes token_ttl=1h
+bao read auth/approle/role/minio-kes/role-id
+
+kubectl --kubeconfig carrier.kubeconfig create namespace minio
+kubectl --kubeconfig carrier.kubeconfig -n minio create secret generic minio-kes-approle \
+  --from-literal=secret-id="$(bao write -f -field=secret_id auth/approle/role/minio-kes/secret-id)"
+```
+
+### Store the external secrets
+
+Add only the entries of the services you use.
+
+| Vault path (property)                    | Used by        | Content                                        |
+| ---------------------------------------- | -------------- | ---------------------------------------------- |
+| `secret/minio/license` (`key`)           | `minio`        | AIStor license                                 |
+| `secret/gitea/gpg` (`key`)               | `codecloud`    | Passphrase-less GPG private key, ASCII armored |
+| `secret/sonarqube/saml` (`certificate`)  | `codecloud`    | Keycloak realm certificate without PEM markers |
+| `secret/netbird/api` (`token`)           | `netbird`      | NetBird API token                              |
+| `secret/netbird/setup/<cluster>` (`key`) | `netbird-peer` | NetBird setup key                              |
+| `secret/cloudflare/api` (`token`)        | `cloudflare`   | Cloudflare API token                           |
+| `secret/cloudflare/tunnel` (`token`)     | `cloudflare`   | Cloudflare tunnel token                        |
+
+```shell
+bao kv put secret/minio/license key=@minio.license
+```
+
+A cluster needs the Vault store (`secret` or `harbor`) to read them. The `dns` service also needs the TSIG key
+of your name server:
+
+```shell
+kubectl -n kube-system create secret generic tsig-secret --from-literal=secret="<tsig key>"
+```
+
+### Run KubeVirt without `/dev/kvm`
+
+Software emulation is slow and for testing only. Add this under `kubevirt:` in
+[stack/carrier.yaml](deployment/service/stack/carrier.yaml):
+
+```yaml
+annotations:
+  kubevirt.kubevirt.io/jsonpatch: '[{"op":"add","path":"/spec/configuration/developerConfiguration/useEmulation","value":true}]'
+```
+
+### Clean up
 
 > [!CAUTION]
-> Deleting a `ClusterDeployment` deprovisions the corresponding MaaS machines. Make sure nothing you need is running on them before cleaning up.
+> Deleting a `ClusterDeployment` deprovisions its machines and destroys their data.
 
----
+```shell
+kubectl delete clusterdeployment --all -n clusters
+kubectl wait --for=delete clusterdeployment --all -n clusters --timeout=1800s
+kubectl delete -R -f deployment/service
+kubectl delete -f deployment/kcm/mgmt
+kubectl delete -f deployment/template/service
+make uninstall-templates
+helm uninstall kcm -n kcm-system
+```
 
-## Troubleshooting
+### Troubleshooting
 
-- **`Management/kcm` not ready**: Check the KCM controller logs in the `kcm-system` namespace (`kubectl -n kcm-system logs deploy/kcm-controller-manager`) and verify the referenced release and provider templates exist.
-- **Child cluster stuck provisioning**: Check the MaaS provider controller logs (`kubectl -n kcm-system logs deploy/capmaas-controller-manager`) and confirm the `MAAS_ENDPOINT` and MaaS credentials are correct and reachable.
-- **Services not delivered to a child cluster**: Verify the `AccessManagement` rules in [deployment/access.yaml](deployment/access.yaml) target the cluster's namespace and that the namespace carries the `rootca=enabled` and `cloudinit=enabled` labels.
-- **Stale DNS after recreating a cluster**: The MaaS provider generates the control plane host suffix, so any `DNSEndpoint` pinned to the old hostname (see the note in [deployment/cluster/mscp.yaml](deployment/cluster/mscp.yaml)) must be updated after the cluster is recreated.
+- `Management/kcm` is not ready: check `kubectl -n kcm-system logs deploy/kcm-controller-manager`.
+- A service is not delivered: compare the cluster labels with the selector, then check
+  `kubectl get multiclusterservice` and `kubectl get clustersummary -A`.
+- A template error such as `map has no entry for key "domain"`: a required annotation is missing.
+- A release retries on a missing secret: the provider cluster has not pushed it yet, or the store is not
+  `Valid` (`kubectl get clustersecretstore`, `kubectl get externalsecret -A`).
+- TLS errors between clusters: see [Trust a private CA](#trust-a-private-ca).
+- Vault was initialized before the AppRole stanza existed: enable `approle` and create the
+  `external-secrets` role by hand; self-initialization runs only once.
 
----
+## Development
 
-## Additional Documentation
+Keep [config/service-templates.txt](config/service-templates.txt), the chains in
+[deployment/template/service](deployment/template/service) and the `template:` fields of the services in step.
+`make help` lists the repository tasks. Validate manifests with `kubectl apply --dry-run=server` before
+applying them. Commits follow the conventional format and must be signed.
 
 | Document                                           | Description                                                       |
 | -------------------------------------------------- | ----------------------------------------------------------------- |
 | [docs/aws.md](docs/aws.md)                         | Preparing AWS credentials for the Cluster API AWS provider        |
 | [docs/cilium.md](docs/cilium.md)                   | Kubernetes zero-trust networking with Cilium                      |
 | [docs/gatekeeper.md](docs/gatekeeper.md)           | Gatekeeper and Cilium: admission control plus network enforcement |
+| [docs/kubernetes.md](docs/kubernetes.md)           | Restricting `kubectl debug node` and host access                  |
 | [.devcontainer/README.md](.devcontainer/README.md) | Development container environment for working with K0rdent        |
-
----
 
 ## License
 
