@@ -1,3 +1,7 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Hosts without /dev/kvm need software emulation; see the README.
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,16 +11,139 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      multi-cluster-service: carrier
-  dependsOn: []
+      app.kubernetes.io/carrier: enabled
+  dependsOn:
+    - gateway
   serviceSpec:
     priority: 100
-    services: []
-      # TODO: aistor
-      # - template: aistor-1-0-0
-      #   name: aistor
-      #   namespace: ucp
-      #   dependsOn: []
-      #   values: ""
-      # TODO: kubevirt
-      # TODO: temporalproxy
+    services:
+      - template: kubevirt-1-18-4
+        name: kubevirt
+        namespace: kubevirt
+        values: |
+          operator:
+            enabled: true
+            replicaCount: 1
+            hpp:
+              enabled: false
+          kubevirt:
+            enabled: true
+            spec:
+              featureGates:
+                - name: downwardMetrics
+              deployment:
+                nodePlacements:
+                  infra:
+                    nodeSelector:
+                      kubernetes.io/os: linux
+      - template: temporal-1-8-0
+        name: temporal-proxy
+        namespace: temporal
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $temporalHost := index $a "temporal-grpc-host" | default (printf "temporal-grpc.%s" $domain) }}
+          proxy:
+            enabled: true
+            requireEncryption: false
+            config:
+              tls:
+                secretName: temporal-proxy-server-tls-shared
+                caKey: ca.crt
+              upstreams:
+                - name: default
+                  hostPort: {{ $temporalHost }}:443
+                  tls:
+                    secretName: temporal-proxy-client-tls-shared
+                    caKey: ca.crt
+              routing:
+                default: default
+            env: []
+            envFrom: []
+            volumes: []
+            volumeMounts: []
+            extraObjects: []
+          gateway:
+            enabled: true
+            routes:
+              - name: temporal-proxy
+                kind: TLSRoute
+                hostnames:
+                  - temporal-proxy.{{ $domain }}
+                rules:
+                  - backendRefs:
+                      - name: temporal-proxy
+                        port: 8443
+                listeners:
+                  - name: default-gateway-listeners
+                    kind: ListenerSet
+                    namespace: kube-system
+                    sectionName: tls
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: temporal-proxy-server-tls-shared
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      type: kubernetes.io/tls
+                  dataFrom:
+                    - extract:
+                        key: temporal/certs/proxy-server
+              - kind: ExternalSecret
+                name: temporal-proxy-client-tls-shared
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  refreshInterval: 1h
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  target:
+                    creationPolicy: Owner
+                    template:
+                      type: kubernetes.io/tls
+                  dataFrom:
+                    - extract:
+                        key: temporal/certs/proxy-client
+      # Test VM (opt-in).
+      # - template: kubevirt-1-18-4
+      #   name: testvm
+      #   namespace: default
+      #   dependsOn:
+      #     - name: kubevirt
+      #       namespace: kubevirt
+      #   values: |
+      #     vms:
+      #       - name: testvm
+      #         strategy: Always
+      #         labels:
+      #           kubevirt.io/size: small
+      #           kubevirt.io/domain: testvm
+      #         spec:
+      #           volumes:
+      #             - name: containerdisk
+      #               containerDisk:
+      #                 image: quay.io/kubevirt/cirros-container-disk-demo
+      #             - name: cloudinitdisk
+      #               cloudInitNoCloud:
+      #                 userDataBase64: SGkuXG4=
+      #           domain:
+      #             resources:
+      #               requests:
+      #                 memory: 64M
+      #             devices:
+      #               disks:
+      #                 - name: containerdisk
+      #                   disk:
+      #                     bus: virtio
+      #                 - name: cloudinitdisk
+      #                   disk:
+      #                     bus: virtio
+      #               autoattachPodInterface: false

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,14 +9,38 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      multi-cluster-service: netbird
-  dependsOn: []
+      app.kubernetes.io/netbird: enabled
+  dependsOn:
+    - core
   serviceSpec:
     priority: 100
-    services: []
-      # TODO: netbird
-      # - template: netbird-0.8.0
-      #   name: coder
-      #   namespace: netbird-system
-      #   dependsOn: []
-      #   values: ""
+    services:
+      - template: netbird-0-9-0
+        name: netbird
+        namespace: operators
+        values: |
+          operator:
+            enabled: true
+            operator:
+              resources: {}
+            netbirdAPI:
+              keyFromSecret:
+                name: netbird-secret-api
+                key: token
+            gatewayAPI:
+              enabled: false
+          secret:
+            enabled: true
+            externalSecrets:
+              - kind: ExternalSecret
+                name: netbird-secret-api
+                hook: pre-install,pre-upgrade
+                externalSecretSpec:
+                  secretStoreRef:
+                    name: external-secrets-store-vault
+                    kind: ClusterSecretStore
+                  data:
+                    - secretKey: token
+                      remoteRef:
+                        key: netbird/api
+                        property: token

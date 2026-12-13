@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -7,10 +9,161 @@ spec:
   clusterSelector:
     matchLabels:
       app.kubernetes.io/managed-by: Helm
-      app.kubernetes.io/profile: clickstack
+      app.kubernetes.io/clickstack: enabled
+  dependsOn:
+    - gateway
   serviceSpec:
     priority: 100
     services:
       - template: monitoring-7-0-1
-        name: monitoring
+        name: clickhouse-operator
+        namespace: operators
+        values: |
+          clickhouse-operator:
+            enabled: true
+            manager:
+              resources: {}
+            certManager:
+              enabled: true
+              issuerRef:
+                name: ca-issuer
+                kind: ClusterIssuer
+      - template: monitoring-7-0-1
+        name: clickstack
         namespace: sre
+        dependsOn:
+          - name: clickhouse-operator
+            namespace: operators
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          secret:
+            enabled: true
+          clickstack:
+            enabled: true
+            ingestKeySync:
+              adminEmail: admin@{{ $domain }}
+            clickstack:
+              config:
+                FRONTEND_URL: https://clickstack.{{ $domain }}
+              resources: {}
+              deployment:
+                defaultConnections: ""
+                initContainers:
+                  - name: wait-for-mongo-auth
+                    image: docker.hyperdx.io/hyperdx/hyperdx:2.46.0
+                    command:
+                      - node
+                      - -e
+                      - |
+                        const {MongoClient}=require('/app/node_modules/mongodb');
+                        const sleep=(ms)=>new Promise((r)=>setTimeout(r,ms));
+                        (async()=>{
+                          for(let i=1;i<=120;i++){
+                            const c=new MongoClient(process.env.MONGO_URI,{serverSelectionTimeoutMS:5000});
+                            try{await c.connect();await c.db().command({ping:1});console.log('mongo credentials accepted');await c.close();return;}
+                            catch(e){console.log('waiting for the mongo user ('+(e.codeName||e.name)+')');try{await c.close();}catch(_){}}
+                            await sleep(5000);
+                          }
+                          process.exit(1);
+                        })();
+                    env:
+                      - name: MONGODB_PASSWORD_URLENC
+                        valueFrom:
+                          secretKeyRef:
+                            name: clickstack-credentials
+                            key: MONGODB_PASSWORD_URLENC
+                      - name: MONGO_URI
+                        value: mongodb://clickstack:$(MONGODB_PASSWORD_URLENC)@clickstack-mongo-clickstack:27017/clickstack?replicaSet=clickstack&authSource=admin
+                env:
+                  - name: HYPERDX_API_KEY
+                    valueFrom:
+                      secretKeyRef:
+                        name: clickstack-credentials
+                        key: HYPERDX_API_KEY
+                  - name: MONGODB_PASSWORD_URLENC
+                    valueFrom:
+                      secretKeyRef:
+                        name: clickstack-credentials
+                        key: MONGODB_PASSWORD_URLENC
+                  - name: CLICKHOUSE_APP_PASSWORD_JSON
+                    valueFrom:
+                      secretKeyRef:
+                        name: clickstack-credentials
+                        key: CLICKHOUSE_APP_PASSWORD_JSON
+                  - name: MONGO_URI
+                    value: mongodb://clickstack:$(MONGODB_PASSWORD_URLENC)@clickstack-mongo-clickstack:27017/clickstack?replicaSet=clickstack&authSource=admin
+                  - name: DEFAULT_CONNECTIONS
+                    value: '[{"name":"Local ClickHouse","host":"http://clickstack-clickhouse-clickhouse-headless:8123","port":8123,"username":"app","password":$(CLICKHOUSE_APP_PASSWORD_JSON)}]'
+            clickhouse:
+              keeper:
+                spec:
+                  replicas: 1
+                  containerTemplate:
+                    resources: null
+              cluster:
+                spec:
+                  replicas: 1
+                  shards: 1
+                  containerTemplate:
+                    resources: null
+                    env:
+                      - name: CLICKHOUSE_PASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: clickstack-credentials
+                            key: CLICKHOUSE_PASSWORD
+                      - name: CLICKHOUSE_APP_PASSWORD
+                        valueFrom:
+                          secretKeyRef:
+                            name: clickstack-credentials
+                            key: CLICKHOUSE_APP_PASSWORD
+          data:
+            mongo:
+              enabled: true
+              unsafeFlags:
+                mongosSize: true
+                replsetSize: true
+              replsets:
+                rs0:
+                  size: 1
+              sharding:
+                enabled: false
+                balancer:
+                  enabled: false
+                configrs:
+                  size: 1
+                mongos:
+                  size: 1
+              backup:
+                enabled: false
+              logcollector:
+                enabled: false
+          gateway:
+            enabled: true
+            routes:
+              - name: clickstack
+                kind: HTTPRoute
+                hostnames:
+                  - clickstack.{{ $domain }}
+                rules:
+                  - backendRefs:
+                      - name: '{{`{{ include "monitoring.clickstack.app" . }}`}}'
+                        port: 3000
+                listeners:
+                  - name: default-gateway-listeners
+                    kind: ListenerSet
+                    namespace: kube-system
+              - name: clickstack-otlp
+                kind: GRPCRoute
+                hostnames:
+                  - otlp.{{ $domain }}
+                rules:
+                  - backendRefs:
+                      - name: "{{`{{ .Release.Name }}`}}-otel-collector"
+                        port: 4317
+                listeners:
+                  - name: default-gateway-listeners
+                    kind: ListenerSet
+                    namespace: kube-system
+                    sectionName: https

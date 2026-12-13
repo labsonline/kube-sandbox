@@ -1,0 +1,207 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: MultiClusterService
+metadata:
+  name: cloudflare
+spec:
+  clusterSelector:
+    matchLabels:
+      app.kubernetes.io/managed-by: Helm
+      app.kubernetes.io/cloudflare: enabled
+  dependsOn:
+    - core
+    - ca-issuer
+  serviceSpec:
+    priority: 100
+    services:
+      - template: eso-2-15-0
+        name: cloudflare-credentials
+        namespace: cloudflare-system
+        values: |
+          externalSecrets:
+            - kind: ExternalSecret
+              name: cloudflare-secret-api
+              namespace: cert-manager
+              externalSecretSpec:
+                secretStoreRef:
+                  name: external-secrets-store-vault
+                  kind: ClusterSecretStore
+                data:
+                  - secretKey: token
+                    remoteRef:
+                      key: cloudflare/api
+                      property: token
+            - kind: ExternalSecret
+              name: cloudflare-secret-api
+              externalSecretSpec:
+                secretStoreRef:
+                  name: external-secrets-store-vault
+                  kind: ClusterSecretStore
+                data:
+                  - secretKey: token
+                    remoteRef:
+                      key: cloudflare/api
+                      property: token
+            - kind: ExternalSecret
+              name: cloudflare-secret-tunnel
+              externalSecretSpec:
+                secretStoreRef:
+                  name: external-secrets-store-vault
+                  kind: ClusterSecretStore
+                data:
+                  - secretKey: token
+                    remoteRef:
+                      key: cloudflare/tunnel
+                      property: token
+      - template: ca-1-3-0
+        name: ca-issuer-cloudflare
+        namespace: cloudflare-system
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $publicDomain := index $a "public-domain" | default $domain }}
+          issuers:
+            - name: ca-issuer-cloudflare
+              clustered: false
+              type: acme
+              secret:
+                create: false
+              acme:
+                email: "ca@{{ $publicDomain }}"
+                server: https://acme-v02.api.letsencrypt.org/directory
+                zones:
+                  - {{ $publicDomain }}
+                  - "*.{{ $publicDomain }}"
+                provider:
+                  type: cloudflare
+                  apiTokenSecretRef:
+                    name: cloudflare-secret-api
+                    key: token
+      - template: gwapi-1-0-10
+        name: cloudflare
+        namespace: cloudflare-system
+        dependsOn:
+          - name: ca-issuer-cloudflare
+            namespace: cloudflare-system
+          - name: cloudflare-credentials
+            namespace: cloudflare-system
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          crds:
+            standard:
+              enabled: false
+          envoyCrds:
+            enabled: false
+          envoy:
+            enabled: false
+          cloudflare:
+            enabled: true
+            gatewayClassConfig:
+              create: true
+              accountId: {{ index $a "cloudflare-account-id" }}
+              tunnelID: {{ index $a "cloudflare-tunnel-id" }}
+              cloudflareCredentialsSecretRef:
+                name: cloudflare-secret-api
+                key: token
+            resources: {}
+            proxy:
+              tunnelTokenSecretRef:
+                name: cloudflare-secret-tunnel
+                key: token
+              resources: {}
+              networkPolicy:
+                enabled: false
+      - template: edns-1-24-0
+        name: external-dns-cloudflare
+        namespace: cloudflare-system
+        dependsOn:
+          - name: cloudflare-credentials
+            namespace: cloudflare-system
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $publicDomain := index $a "public-domain" | default $domain }}
+          {{- $zone := index $a "cloudflare-zone" | default $publicDomain }}
+          endpoints: []
+          externaldns:
+            enabled: true
+            policy: sync
+            txtOwnerId: {{ $publicDomain }}
+            txtPrefix: "edns-%{record_type}-"
+            enableGatewayListenerSets: true
+            gatewayNamespace: cloudflare-system
+            sources:
+              - gateway-grpcroute
+              - gateway-httproute
+            domainFilters:
+              - {{ $zone }}
+            env:
+              - name: CF_API_TOKEN
+                valueFrom:
+                  secretKeyRef:
+                    name: cloudflare-secret-api
+                    key: token
+            provider:
+              name: cloudflare
+            extraArgs:
+              - --cloudflare-proxied
+      - template: gateway-1-2-3
+        name: gateway
+        namespace: cloudflare-system
+        dependsOn:
+          - name: ca-issuer-cloudflare
+            namespace: cloudflare-system
+          - name: cloudflare
+            namespace: cloudflare-system
+        values: |
+          {{- $a := .Cluster.metadata.annotations }}
+          {{- $domain := printf "%s.%s" .Cluster.metadata.name $a.domain }}
+          {{- $publicDomain := index $a "public-domain" | default $domain }}
+          gateways:
+            - name: public-gateway
+              className: cloudflare
+              allowedListeners:
+                namespaces:
+                  from: Same
+              listeners:
+                - name: http
+                  port: 80
+                  protocol: HTTP
+                  allowedRoutes:
+                    namespaces:
+                      from: All
+                    kinds:
+                      - kind: HTTPRoute
+          routes:
+            - name: https-redirect
+              kind: HTTPRoute
+              rules:
+                - filters:
+                    - type: RequestRedirect
+                      requestRedirect:
+                        scheme: https
+                        statusCode: 301
+              listeners:
+                - name: public-gateway
+                  sectionName: http
+          listenerSet:
+            gatewayRef:
+              name: public-gateway
+            listeners:
+              - name: https
+                port: 443
+                protocol: HTTPS
+                hostname: "*.{{ $publicDomain }}"
+                allowedRoutes:
+                  namespaces:
+                    from: All
+                  kinds:
+                    - kind: GRPCRoute
+                    - kind: HTTPRoute
+                tls:
+                  mode: Terminate
+                  certificateRefs:
+                    - name: public-gw-cert
+                      issuer: ca-issuer
