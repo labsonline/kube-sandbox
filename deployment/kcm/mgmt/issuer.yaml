@@ -1,3 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# KCM already runs cert-manager in kcm-system. The `root-ca` bundle publishes the CA to the
+# `clusters` namespace, where ClusterDeployments read it.
 ---
 apiVersion: k0rdent.mirantis.com/v1beta1
 kind: MultiClusterService
@@ -15,12 +20,79 @@ spec:
       selfManagement: true
     services:
       - template: ca-1-3-0
-        name: ca-issuer
+        name: trust-manager
         namespace: kcm-system
         values: |
+          issuers: []
+          trustmanager:
+            enabled: true
+            secretTargets:
+              enabled: true
+              authorizedSecrets:
+                - root-ca
+            app:
+              trust:
+                namespace: kcm-system
+      - template: ca-1-3-0
+        name: ca-issuer
+        namespace: kcm-system
+        dependsOn:
+          - name: trust-manager
+            namespace: kcm-system
+        values: |
           issuers:
-            - name: ca-issuer
-              clustered: true
+            - name: ca-issuer-self-signed
               selfSigned: true
+              wait: true
               secret:
                 create: false
+            - name: ca-issuer
+              clustered: true
+              type: ca
+              wait: true
+              hookWeight: 20
+              secret:
+                name: ca-issuer-tls
+                create: false
+          certificates:
+            - name: ca-issuer
+              duration: 87600h
+              renewal: 8760h
+              isCA: true
+              wait: true
+              subject:
+                organizations:
+                  - {{ .Cluster.metadata.name }}
+              dns:
+                name: ca-issuer
+                aliases: []
+                addresses: []
+                usages:
+                  - cert sign
+                  - crl sign
+              issuerRef:
+                name: ca-issuer-self-signed
+                kind: Issuer
+      - template: ca-1-3-0
+        name: root-ca
+        namespace: kcm-system
+        dependsOn:
+          - name: ca-issuer
+            namespace: kcm-system
+          - name: trust-manager
+            namespace: kcm-system
+        values: |
+          issuers: []
+          bundles:
+            - name: root-ca
+              wait: true
+              sources:
+                - secret:
+                    name: ca-issuer-tls
+                    key: ca.crt
+              target:
+                secret:
+                  key: ca.crt
+                namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: clusters
