@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# A `cruiser` cluster made of KubeVirt virtual machines on the `carrier` hypervisor cluster.
+# carrier needs a LoadBalancer implementation so the management cluster can reach the control plane.
+# Create the Secret holding carrier's kubeconfig first (never commit it):
+#
+#   kubectl create secret generic carrier-kubeconfig -n clusters --from-file=kubeconfig=<kubeconfig-file>
+#   kubectl label secret carrier-kubeconfig -n clusters k0rdent.mirantis.com/component=kcm
+#
+# Apply with: envsubst < deployment/cluster/kubevirt.yaml | kubectl apply -f -
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: Credential
+metadata:
+  name: carrier-cluster-cred
+  namespace: clusters
+spec:
+  identityRef:
+    apiVersion: v1
+    kind: Secret
+    name: carrier-kubeconfig
+    namespace: clusters
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: ClusterDeployment
+metadata:
+  name: cruiser
+  namespace: clusters
+spec:
+  template: kubevirt-standalone-cp-1-0-12
+  credential: carrier-cluster-cred
+  config:
+    clusterAnnotations:
+      domain: ${DOMAIN}
+      # Shared services on the harbor cluster.
+      iam-url: https://iam.${HARBOR_DOMAIN}
+      vault-url: https://vault.${HARBOR_DOMAIN}
+      vault-approle-id: ${VAULT_ROLE_ID}
+      temporal-grpc-host: temporal-grpc.${HARBOR_DOMAIN}
+      # Set when harbor uses a private CA; see the README.
+      # peer-ca: "true"
+    clusterLabels:
+      app.kubernetes.io/secret: enabled
+      app.kubernetes.io/cruiser: enabled
+    controlPlaneNumber: 1
+    workersNumber: 2
+    cluster:
+      controlPlaneServiceTemplate:
+        spec:
+          type: LoadBalancer
+    controlPlane:
+      cpus: 2
+      memory: 4Gi
+    worker:
+      cpus: 4
+      memory: 8Gi
+    k0s:
+      network:
+        provider: custom
+      api:
+        extraArgs:
+          service-node-port-range: 1-32767
+  serviceSpec:
+    services:
+      - name: cilium
+        namespace: kube-system
+        template: cni-1-1-0
+        values: |
+          cilium:
+            enabled: true
+            kubeProxyReplacement: true
+            k8sServiceHost: "{{ .Cluster.spec.controlPlaneEndpoint.host }}"
+            k8sServicePort: "{{ .Cluster.spec.controlPlaneEndpoint.port }}"
+            operator:
+              replicas: 1
+      - name: openebs
+        namespace: kube-system
+        template: csi-1-1-0

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Every ClusterDeployment, Credential and identity Secret lives in this namespace.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: clusters
+  labels:
+    # Read by the `mgmt-ca-issuer` bundle and the userdata below.
+    rootca: enabled
+    cloudinit: enabled

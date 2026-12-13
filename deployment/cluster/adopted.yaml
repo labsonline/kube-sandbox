@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Adopt an existing cluster, for example the kind cluster of config/adopted.yaml.
+# Create the kubeconfig Secret first (never commit it):
+#
+#   kind get kubeconfig --name adopted > kubeconfig
+#   kubectl create secret generic adopted-cluster-identity -n clusters --from-file=value=kubeconfig
+#   kubectl label secret adopted-cluster-identity -n clusters k0rdent.mirantis.com/component=kcm
+#
+# Apply with: envsubst < deployment/cluster/adopted.yaml | kubectl apply -f -
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: Credential
+metadata:
+  name: adopted-cluster-cred
+  namespace: clusters
+spec:
+  identityRef:
+    apiVersion: v1
+    kind: Secret
+    name: adopted-cluster-identity
+    namespace: clusters
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: ClusterDeployment
+metadata:
+  name: adopted
+  namespace: clusters
+spec:
+  template: adopted-cluster-1-0-2
+  credential: adopted-cluster-cred
+  config:
+    clusterAnnotations:
+      domain: ${DOMAIN}
+    clusterLabels:
+      app.kubernetes.io/ca-issuer: enabled
+      app.kubernetes.io/gateway: enabled

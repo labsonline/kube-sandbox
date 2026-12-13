@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Cloud-init userdata referenced by the MaaS ClusterDeployments. Add site settings here, never secrets.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: base-userdata
+  namespace: clusters
+  labels:
+    k0rdent.mirantis.com/component: kcm
+type: Opaque
+stringData:
+  value: |
+    #cloud-config
+    package_update: true

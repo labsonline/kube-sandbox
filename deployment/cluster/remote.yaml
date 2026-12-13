@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0
+# Copyright (c) 2026 Schubert Anselme <schubert@anselm.es>
+#
+# Hosted control plane on the management cluster, workers on existing machines reached over SSH.
+# Create the SSH key Secret first (never commit it):
+#
+#   kubectl create secret generic remote-ssh-key -n clusters --from-file=value=<private-key-file>
+#   kubectl label secret remote-ssh-key -n clusters k0rdent.mirantis.com/component=kcm
+#
+# Apply with: envsubst < deployment/cluster/remote.yaml | kubectl apply -f -
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: Credential
+metadata:
+  name: remote-cluster-cred
+  namespace: clusters
+spec:
+  identityRef:
+    apiVersion: v1
+    kind: Secret
+    name: remote-ssh-key
+    namespace: clusters
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: ClusterDeployment
+metadata:
+  name: remote
+  namespace: clusters
+spec:
+  template: remote-cluster-1-0-30
+  credential: remote-cluster-cred
+  config:
+    clusterAnnotations:
+      domain: ${DOMAIN}
+    clusterLabels:
+      app.kubernetes.io/ca-issuer: enabled
+      app.kubernetes.io/gateway: enabled
+    controlPlaneNumber: 1
+    k0smotron:
+      service:
+        # ClusterIP (the default) is unreachable for machines outside the management cluster.
+        type: NodePort
+    k0s:
+      api:
+        extraArgs:
+          # The gateway publishes NodePorts 80 and 443.
+          service-node-port-range: 1-32767
+    machines:
+      - address: ${REMOTE_ADDRESS}
+        port: 22
+        user: ${REMOTE_USER}
+        useSudo: true
