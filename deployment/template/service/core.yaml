@@ -7,6 +7,8 @@ metadata:
 spec:
   supportedTemplates:
     - name: ca-1-3-0
+    - name: edns-1-24-0
     - name: eso-2-15-0
     - name: gateway-1-2-3
     - name: gwapi-1-0-10
+    - name: operator-1-0-4

@@ -4,13 +4,13 @@ kind: ClusterTemplate
 metadata:
   annotations:
     helm.sh/resource-policy: keep
-  name: maas-hosted-cp-0-1-3
+  name: maas-hosted-cp-0-1-4
   namespace: kcm-system
 spec:
   helm:
     chartSpec:
       chart: cluster/maas-hosted-cp
-      version: 0.1.3
+      version: 0.1.4
       interval: 10m0s
       reconcileStrategy: ChartVersion
       sourceRef:
