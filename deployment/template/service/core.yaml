@@ -6,9 +6,7 @@ metadata:
   namespace: kcm-system
 spec:
   supportedTemplates:
-    - name: ca-1-0-6
-    - name: edns-1-21-1
-    - name: eso-2-8-0
-    - name: gateway-1-0-3
-    - name: gwapi-1-0-5
-    - name: operator-1-0-3
+    - name: ca-1-3-0
+    - name: eso-2-15-0
+    - name: gateway-1-2-3
+    - name: gwapi-1-0-10

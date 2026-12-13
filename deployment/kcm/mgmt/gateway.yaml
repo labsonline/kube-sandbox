@@ -1,0 +1,81 @@
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: MultiClusterService
+metadata:
+  name: mgmt-gateway
+spec:
+  clusterSelector:
+    matchLabels:
+      k0rdent.mirantis.com/management-cluster: "true"
+      sveltos-agent: present
+  dependsOn:
+    - mgmt-ca-issuer
+    - mgmt-gwapi-envoy
+  serviceSpec:
+    priority: 100
+    provider:
+      name: ksm-projectsveltos
+      selfManagement: true
+    services:
+      - template: gateway-1-2-3
+        name: gateway
+        namespace: kube-system
+        values: |
+          gateways:
+            - name: default-gateway
+              className: envoy
+              listeners:
+                - name: http
+                  port: 80
+                  protocol: HTTP
+                  hostname: "*.{{ .Cluster.metadata.annotations.domain }}"
+                  allowedRoutes:
+                    namespaces:
+                      from: All
+                    kinds:
+                      - kind: HTTPRoute
+                - name: https
+                  port: 443
+                  protocol: HTTPS
+                  hostname: "*.{{ .Cluster.metadata.annotations.domain }}"
+                  allowedRoutes:
+                    namespaces:
+                      from: All
+                    kinds:
+                      - kind: GRPCRoute
+                      - kind: HTTPRoute
+                  tls:
+                    mode: Terminate
+                    certificateRefs:
+                      - name: https-gw-cert
+                        issuer: ca-issuer
+      - template: gateway-1-2-3
+        name: kcm-http-route
+        namespace: kcm-system
+        dependsOn:
+          - name: gateway
+            namespace: kube-system
+        values: |
+          gateways: []
+          routes:
+            - name: kcm
+              kind: HTTPRoute
+              hostnames:
+                - console.{{ .Cluster.metadata.annotations.domain }}
+              rules:
+                - matches:
+                    - headers:
+                        - name: X-Forwarded-Proto
+                          value: http
+                  filters:
+                    - type: RequestRedirect
+                      requestRedirect:
+                        scheme: https
+                        statusCode: 301
+                - backendRefs:
+                  - name: kcm-k0rdent-ui
+                    namespace: kcm-system
+                    port: 3000
+              gateways:
+                - name: default-gateway
+                  namespace: kube-system

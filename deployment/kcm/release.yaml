@@ -1,0 +1,24 @@
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: Release
+metadata:
+  name: k0rdent-enterprise-1-4-1
+  labels:
+    k0rdent.mirantis.com/component: kcm
+spec:
+  version: 1.4.1
+  capi:
+    template: cluster-api-1-1-13
+  kcm:
+    template: k0rdent-enterprise-1-4-1
+  regional:
+    template: kcm-regional-1-4-1
+  providers:
+    - name: cluster-api-provider-ipam
+      template: cluster-api-provider-ipam-1-0-12
+    - name: cluster-api-provider-kubevirt
+      template: cluster-api-provider-kubevirt-1-0-8
+    - name: projectsveltos
+      template: projectsveltos-1-9-0
+    - name: cluster-api-provider-k0sproject-k0smotron
+      template: cluster-api-provider-k0sproject-k0smotron-1-0-28

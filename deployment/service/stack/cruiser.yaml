@@ -12,10 +12,4 @@ spec:
   serviceSpec:
     priority: 100
     services: []
-      # TODO: rabbitmq
-      # TODO: knative
-      # - template: knative-1-22-3
-      #   name: knative
-      #   namespace: knative-system
-      #   dependsOn: []
-      #   values: ""
+      # TODO: temporalcontroller

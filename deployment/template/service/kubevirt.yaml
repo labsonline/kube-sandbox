@@ -5,5 +5,5 @@ metadata:
   name: kubevirt
   namespace: kcm-system
 spec:
-  # TODO: kubevirt
-  supportedTemplates: []
+  supportedTemplates:
+    - name: kubevirt-1-18-4

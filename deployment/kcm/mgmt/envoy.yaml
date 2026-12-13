@@ -1,0 +1,67 @@
+---
+apiVersion: k0rdent.mirantis.com/v1beta1
+kind: MultiClusterService
+metadata:
+  name: mgmt-gwapi-envoy
+spec:
+  clusterSelector:
+    matchLabels:
+      k0rdent.mirantis.com/management-cluster: "true"
+      sveltos-agent: present
+  serviceSpec:
+    priority: 100
+    provider:
+      name: ksm-projectsveltos
+      selfManagement: true
+    services:
+      - template: gwapi-1-0-10
+        name: envoy
+        namespace: kube-system
+        values: |
+          crds:
+            standard:
+              enabled: false
+            experimental:
+              enabled: false
+          envoy:
+            enabled: true
+            crds:
+              envoyGateway:
+                enabled: true
+              gatewayAPI:
+                enabled: true
+            proxies:
+              - name: envoy-proxy
+                mergeGateways: true
+                ipFamily: IPv4
+                serviceType: NodePort
+                externalTrafficPolicy: Local
+                patch:
+                  type: JSONMerge
+                  value:
+                    spec:
+                      ports:
+                        - name: http
+                          nodePort: 80
+                          port: 80
+                          protocol: TCP
+                          targetPort: 10080
+                        - name: https
+                          nodePort: 443
+                          port: 443
+                          protocol: TCP
+                          targetPort: 10443
+                logging:
+                  level:
+                    default: info
+            classes:
+              - name: envoy
+                description: "Default Envoy Gateway class"
+                parametersRef:
+                  group: gateway.envoyproxy.io
+                  kind: EnvoyProxy
+                  name: envoy-proxy
+                  namespace: kube-system
+            deployment:
+              envoyGateway:
+                resources: {}
