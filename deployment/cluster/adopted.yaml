@@ -53,6 +53,12 @@ spec:
             k8sServicePort: 6443
             operator:
               replicas: 1
+      - name: openebs
+        namespace: kube-system
+        template: csi-1-1-0
+        dependsOn:
+          - name: cilium
+            namespace: kube-system
       - name: envoy
         namespace: kube-system
         template: gwapi-1-0-10
@@ -61,34 +67,6 @@ spec:
             namespace: kube-system
         values: |
           envoy:
-            proxies:
-              - name: envoy-proxy
-                serviceType: NodePort
-                patch:
-                  type: JSONMerge
-                  value:
-                    spec:
-                      ports:
-                        - name: http
-                          nodePort: 80
-                          port: 80
-                          protocol: TCP
-                          targetPort: 10080
-                        - name: https
-                          nodePort: 443
-                          port: 443
-                          protocol: TCP
-                          targetPort: 10443
-                logging:
-                  level:
-                    default: info
-            classes:
-              - name: envoy
-                parametersRef:
-                  group: gateway.envoyproxy.io
-                  kind: EnvoyProxy
-                  name: envoy-proxy
-                  namespace: kube-system
             config:
               envoyGateway:
                 gateway:
@@ -99,9 +77,31 @@ spec:
                   level:
                     default: info
                 extensionApis: {}
-      - name: openebs
-        namespace: kube-system
-        template: csi-1-1-0
-        dependsOn:
-          - name: cilium
-            namespace: kube-system
+            classes:
+              - name: envoy
+                # parametersRef:
+                #   group: gateway.envoyproxy.io
+                #   kind: EnvoyProxy
+                #   name: envoy-proxy
+                #   namespace: kube-system
+            # proxies:
+            #   - name: envoy-proxy
+            #     serviceType: NodePort
+            #     patch:
+            #       type: JSONMerge
+            #       value:
+            #         spec:
+            #           ports:
+            #             - name: http
+            #               nodePort: 80
+            #               port: 80
+            #               protocol: TCP
+            #               targetPort: 10080
+            #             - name: https
+            #               nodePort: 443
+            #               port: 443
+            #               protocol: TCP
+            #               targetPort: 10443
+            #     logging:
+            #       level:
+            #         default: info
