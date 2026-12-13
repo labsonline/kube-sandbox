@@ -40,13 +40,58 @@ spec:
       service:
         # ClusterIP (the default) is unreachable for machines outside the management cluster.
         type: NodePort
-    k0s:
-      api:
-        extraArgs:
-          # The gateway publishes NodePorts 80 and 443.
-          service-node-port-range: 1-32767
+    # k0s:
+    #   api:
+    #     extraArgs:
+    #       # The gateway publishes NodePorts 80 and 443.
+    #       service-node-port-range: 1-32767
     machines:
       - address: ${REMOTE_ADDRESS}
         port: 22
         user: ${REMOTE_USER}
         useSudo: true
+  serviceSpec:
+    services:
+      - name: envoy
+        namespace: kube-system
+        template: gwapi-1-0-10
+        values: |
+          envoy:
+            config:
+              envoyGateway:
+                gateway:
+                  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+                provider:
+                  type: Kubernetes
+                logging:
+                  level:
+                    default: info
+                extensionApis: {}
+            classes:
+              - name: envoy
+                # parametersRef:
+                #   group: gateway.envoyproxy.io
+                #   kind: EnvoyProxy
+                #   name: envoy-proxy
+                #   namespace: kube-system
+            # proxies:
+            #   - name: envoy-proxy
+            #     serviceType: NodePort
+            #     patch:
+            #       type: JSONMerge
+            #       value:
+            #         spec:
+            #           ports:
+            #             - name: http
+            #               nodePort: 80
+            #               port: 80
+            #               protocol: TCP
+            #               targetPort: 10080
+            #             - name: https
+            #               nodePort: 443
+            #               port: 443
+            #               protocol: TCP
+            #               targetPort: 10443
+            #     logging:
+            #       level:
+            #         default: info

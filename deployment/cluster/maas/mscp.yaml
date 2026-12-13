@@ -106,10 +106,10 @@ spec:
       arch: arm64
       network:
         provider: custom
-      api:
-        extraArgs:
-          # The gateway publishes NodePorts 80 and 443.
-          service-node-port-range: 1-32767
+      # api:
+      #   extraArgs:
+      #     # The gateway publishes NodePorts 80 and 443.
+      #     service-node-port-range: 1-32767
       cpArgs:
         - --enable-worker
         - --disable-components=konnectivity-server
@@ -179,6 +179,9 @@ spec:
       - name: openebs
         namespace: kube-system
         template: csi-1-1-0
+        dependsOn:
+          - name: cilium
+            namespace: kube-system
         # values: |
         #   openebs:
         #     openebs-crds:
@@ -199,3 +202,49 @@ spec:
         #       local:
         #         lvm:
         #           enabled: true
+      - name: envoy
+        namespace: kube-system
+        template: gwapi-1-0-10
+        dependsOn:
+          - name: cilium
+            namespace: kube-system
+        values: |
+          envoy:
+            config:
+              envoyGateway:
+                gateway:
+                  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+                provider:
+                  type: Kubernetes
+                logging:
+                  level:
+                    default: info
+                extensionApis: {}
+            classes:
+              - name: envoy
+                # parametersRef:
+                #   group: gateway.envoyproxy.io
+                #   kind: EnvoyProxy
+                #   name: envoy-proxy
+                #   namespace: kube-system
+            # proxies:
+            #   - name: envoy-proxy
+            #     serviceType: NodePort
+            #     patch:
+            #       type: JSONMerge
+            #       value:
+            #         spec:
+            #           ports:
+            #             - name: http
+            #               nodePort: 80
+            #               port: 80
+            #               protocol: TCP
+            #               targetPort: 10080
+            #             - name: https
+            #               nodePort: 443
+            #               port: 443
+            #               protocol: TCP
+            #               targetPort: 10443
+            #     logging:
+            #       level:
+            #         default: info

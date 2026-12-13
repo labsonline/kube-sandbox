@@ -8,6 +8,6 @@ kind: Namespace
 metadata:
   name: clusters
   labels:
-    # Read by the `mgmt-ca-issuer` bundle and the userdata below.
+    # `rootca` is read by the `mgmt-ca-issuer` bundle.
     rootca: enabled
     cloudinit: enabled
